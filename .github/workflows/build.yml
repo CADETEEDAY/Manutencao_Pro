@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
 
     steps:
       - name: Obter codigo do repositorio
@@ -88,3 +90,10 @@ jobs:
         with:
           name: Manutencao_Pro_APK
           path: bin/*.apk
+
+      - name: Publicar Release com APK direto
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.1-build-${{ github.run_number }}
+          name: Manutencao Pro Build ${{ github.run_number }}
+          files: bin/*.apk
