@@ -13,7 +13,7 @@ package.domain = org.cadeteeday
 source.dir = .
 
 # (list) Extensoes incluidas no pacote
-source.include_exts = py,png,jpg,kv,atlas,html,css,js,db,sqlite3
+source.include_exts = py,png,jpg,kv,atlas,html,css,js,db,sqlite3,xml
 
 # (str) Versao atualizada para permitir instalacao direta
 version = 1.0.1
@@ -29,6 +29,11 @@ android.permissions = INTERNET,ACCESS_NETWORK_STATE,CAMERA,READ_EXTERNAL_STORAGE
 
 # (str) Diretorio contendo arquivos Java auxiliares (Camera, Galeria, WhatsApp e Impressao)
 android.add_src = src
+
+# Cleartext (HTTP) liberado so para o servidor local 127.0.0.1/localhost,
+# senao o WebView bloqueia com ERR_CLEARTEXT_NOT_PERMITTED e o app nao abre.
+android.res_xml = res/xml/network_security_config.xml
+android.manifest.network_security_config = @xml/network_security_config
 
 # (int) APIs do Android (34 compativel com as exigencias recentes do sistema)
 android.minapi = 21
