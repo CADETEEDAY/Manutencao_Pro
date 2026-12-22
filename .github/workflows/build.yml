@@ -47,6 +47,26 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           pip install --upgrade buildozer "Cython<3.0" virtualenv
 
+      - name: Corrigir Buildozer (ignorar build-tools pre-release)
+        run: |
+          python - <<'PY'
+          import pathlib
+          import buildozer.targets.android as android_target
+
+          path = pathlib.Path(android_target.__file__)
+          text = path.read_text()
+          old = "            build_tools_versions.append(parse(version))"
+          new = (
+              "            parsed_version = parse(version)\n"
+              "            if parsed_version.is_prerelease or parsed_version.is_devrelease:\n"
+              "                continue\n"
+              "            build_tools_versions.append(parsed_version)"
+          )
+          assert text.count(old) == 1, "trecho esperado nao encontrado no Buildozer"
+          path.write_text(text.replace(old, new))
+          print("Buildozer corrigido: build-tools pre-release ignoradas")
+          PY
+
       - name: Compilar APK com Buildozer
         run: |
           # Limpeza de variaveis do NDK que conflitam no runner

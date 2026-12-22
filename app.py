@@ -1,7 +1,9 @@
 import base64
 from datetime import datetime, timedelta
+import html
 import io
 import os
+import secrets
 import sqlite3
 import traceback
 import urllib.parse
@@ -17,6 +19,8 @@ from flask import (
     url_for,
 )
 from werkzeug.security import check_password_hash, generate_password_hash
+
+import backup_dados
 
 try:
   import weasyprint
@@ -1389,6 +1393,26 @@ CONFIGURACOES_BODY = """
             </form>
         </div>
 
+        <div class="m3-card p-4 p-md-5 mb-4">
+            <div class="d-flex align-items-center gap-3 mb-3">
+                <div class="m3-icon-badge" style="background: var(--md-sys-color-secondary-container);"><span class="material-symbols-rounded fs-2 text-primary">backup</span></div>
+                <div><h4 class="fw-bold mb-0">Backup dos Dados</h4><span class="text-muted small">Ordens de serviço, preventivas, usuários e configurações da empresa</span></div>
+            </div>
+            <p class="small text-muted">Exporte antes de trocar de aparelho ou formatar. O arquivo <b>não contém senhas</b> — guarde-o em local seguro mesmo assim. Ao importar, os dados são <b>mesclados</b> com os atuais: nada é apagado e duplicados são ignorados. Usuário importado precisa de senha nova definida pelo administrador.</p>
+            <a href="/backup/exportar" class="m3-btn-filled w-100 mb-3 text-center text-decoration-none d-block">
+                <span class="material-symbols-rounded fs-5 align-middle">download</span>
+                <span class="align-middle">Exportar backup (.json)</span>
+            </a>
+            <form method="POST" action="/backup/importar" enctype="multipart/form-data">
+                <label class="form-label small fw-bold text-uppercase text-secondary">Importar backup:</label>
+                <input type="file" name="arquivo_backup" accept=".json,application/json" class="form-control m3-input mb-2" required>
+                <button type="submit" class="m3-btn-tonal w-100" onclick="return confirm('Importar e mesclar este backup com os dados atuais? Nada será apagado.');">
+                    <span class="material-symbols-rounded fs-5 align-middle">upload</span>
+                    <span class="align-middle">Importar e mesclar</span>
+                </button>
+            </form>
+        </div>
+
         <div class="m3-card p-4 border" style="background: var(--md-sys-color-surface-container-low); border-radius: var(--md-shape-lg);">
             <div class="d-flex align-items-center gap-3 mb-3">
                 <div class="m3-icon-badge" style="background: var(--md-sys-color-primary-container);"><span class="material-symbols-rounded fs-3 text-primary">terminal</span></div>
@@ -2366,6 +2390,174 @@ def configuracoes():
       )
     return redirect(url_for("index"))
   return render_template_string(CONFIGURACOES_HTML, cfg=cfg)
+
+
+def _eh_admin_sessao():
+  if session.get("usuario") == "admin":
+    return True
+  with get_db() as db:
+    u = db.execute(
+        "SELECT nivel FROM usuarios WHERE usuario = ?",
+        (session.get("usuario"),),
+    ).fetchone()
+  return bool(u and u["nivel"] == "admin")
+
+
+def _pagina_backup(titulo, mensagem, ok=True):
+  cor = "#166534" if ok else "#991b1b"
+  fundo = "#dcfce7" if ok else "#fee2e2"
+  return (
+      "<div style='padding:20px;font-family:sans-serif;max-width:560px;"
+      "margin:40px auto;'>"
+      f"<h3 style='color:{cor};'>{html.escape(titulo)}</h3>"
+      f"<div style='background:{fundo};padding:14px;border-radius:10px;"
+      f"font-size:14px;line-height:1.6;'>{mensagem}</div>"
+      "<br><a href='/configuracoes' style='padding:10px 20px;"
+      "background:#00639b;color:#fff;text-decoration:none;"
+      "border-radius:24px;font-weight:bold;'>Voltar às Configurações</a>"
+      "</div>"
+  )
+
+
+@app.route("/backup/exportar")
+def backup_exportar():
+  if not _eh_admin_sessao():
+    return _pagina_backup(
+        "Acesso negado",
+        "Só o administrador pode exportar o backup.",
+        ok=False,
+    ), 403
+  with get_db() as db:
+    ordens = db.execute(
+        "SELECT * FROM ordens_servico ORDER BY id"
+    ).fetchall()
+    preventivas_lista = db.execute(
+        "SELECT * FROM preventivas ORDER BY id"
+    ).fetchall()
+    usuarios_lista = db.execute(
+        "SELECT usuario, nome, nivel, foto_base64 FROM usuarios ORDER BY id"
+    ).fetchall()
+    cfg = db.execute(
+        "SELECT * FROM configuracoes WHERE id = 1"
+    ).fetchone()
+  agora = datetime.now()
+  backup = backup_dados.montar_backup(
+      ordens,
+      preventivas_lista,
+      usuarios_lista,
+      cfg,
+      gerado_em=agora.strftime("%Y-%m-%d %H:%M"),
+  )
+  conteudo = backup_dados.serializar_backup(backup).encode("utf-8")
+  nome = agora.strftime("manutencao-pro-backup-%Y%m%d-%H%M.json")
+  return send_file(
+      io.BytesIO(conteudo),
+      mimetype="application/json",
+      as_attachment=True,
+      download_name=nome,
+  )
+
+
+@app.route("/backup/importar", methods=["POST"])
+def backup_importar():
+  if not _eh_admin_sessao():
+    return _pagina_backup(
+        "Acesso negado",
+        "Só o administrador pode importar o backup.",
+        ok=False,
+    ), 403
+  arquivo = request.files.get("arquivo_backup")
+  if not arquivo or not arquivo.filename:
+    return _pagina_backup(
+        "Nenhum arquivo escolhido",
+        "Escolha o arquivo .json do backup e tente de novo.",
+        ok=False,
+    ), 400
+  bruto = arquivo.read(64 * 1024 * 1024 + 1)
+  if len(bruto) > 64 * 1024 * 1024:
+    return _pagina_backup(
+        "Arquivo grande demais",
+        "O backup passa de 64 MB e não foi importado.",
+        ok=False,
+    ), 400
+  try:
+    backup = backup_dados.analisar_backup(bruto)
+  except backup_dados.BackupInvalido as erro:
+    return _pagina_backup(
+        "Backup não importado", html.escape(str(erro)), ok=False
+    ), 400
+
+  with get_db() as db:
+    existentes = {
+        "ordens_servico": db.execute(
+            "SELECT * FROM ordens_servico"
+        ).fetchall(),
+        "preventivas": db.execute("SELECT * FROM preventivas").fetchall(),
+        "usuarios": db.execute("SELECT usuario FROM usuarios").fetchall(),
+        "configuracoes": db.execute(
+            "SELECT * FROM configuracoes WHERE id = 1"
+        ).fetchone(),
+    }
+    plano = backup_dados.planejar_importacao(backup, existentes)
+
+    for item in plano["ordens_servico"]:
+      db.execute(
+          """
+                INSERT INTO ordens_servico
+                (equipamento, solicitante, problema, data_abertura, operador,
+                 data_finalizacao, servico_executado, pecas, status,
+                 foto_problema)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+          tuple(item[campo] for campo in backup_dados.CAMPOS_OS),
+      )
+    for item in plano["preventivas"]:
+      db.execute(
+          """
+                INSERT INTO preventivas
+                (equipamento, solicitante, descricao, periodicidade_dias,
+                 proxima_data, ultima_geracao, ativo)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+          tuple(item[campo] for campo in backup_dados.CAMPOS_PREVENTIVA),
+      )
+    for item in plano["usuarios"]:
+      # Senha não vem no backup: entra uma temporária desconhecida e o
+      # administrador define a senha nova em Usuários > Editar.
+      senha_temporaria = generate_password_hash(secrets.token_urlsafe(24))
+      db.execute(
+          """
+                INSERT INTO usuarios (usuario, senha, nome, nivel, foto_base64)
+                VALUES (?, ?, ?, 'comum', ?)
+            """,
+          (
+              item["usuario"],
+              senha_temporaria,
+              item["nome"],
+              item["foto_base64"],
+          ),
+      )
+    for campo, valor in plano["configuracoes"].items():
+      # campo vem da lista fixa CAMPOS_CONFIG, nunca do arquivo.
+      db.execute(
+          f"UPDATE configuracoes SET {campo} = ? WHERE id = 1", (valor,)
+      )
+
+  c = plano["contagens"]
+  mensagem = (
+      f"Ordens de serviço importadas: <b>{c['os_importadas']}</b>"
+      f" (duplicadas ignoradas: {c['os_ignoradas']})<br>"
+      f"Preventivas importadas: <b>{c['preventivas_importadas']}</b>"
+      f" (duplicadas ignoradas: {c['preventivas_ignoradas']})<br>"
+      f"Usuários importados: <b>{c['usuarios_importados']}</b>"
+      f" (já existentes ignorados: {c['usuarios_ignorados']})<br>"
+      f"Campos de configuração preenchidos:"
+      f" <b>{c['config_campos_aplicados']}</b><br><br>"
+      "Nada do que já existia foi apagado. Usuário importado entra sem"
+      " senha conhecida: defina a senha dele em <b>Usuários &gt; Editar</b>"
+      " antes de ele tentar entrar."
+  )
+  return _pagina_backup("Backup importado", mensagem)
 
 
 if __name__ == "__main__":
