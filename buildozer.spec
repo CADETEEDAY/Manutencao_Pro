@@ -33,7 +33,9 @@ android.add_src = src
 # Cleartext (HTTP) liberado so para o servidor local 127.0.0.1/localhost,
 # senao o WebView bloqueia com ERR_CLEARTEXT_NOT_PERMITTED e o app nao abre.
 android.res_xml = res/xml/network_security_config.xml
-android.manifest.network_security_config = @xml/network_security_config
+# android.manifest.network_security_config NAO e token do Buildozer (ignorado);
+# a referencia no <application> vai via extra_manifest_application_arguments.
+android.extra_manifest_application_arguments = manifest_application_arguments.xml
 
 # (int) APIs do Android (34 compativel com as exigencias recentes do sistema)
 android.minapi = 21
