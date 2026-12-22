@@ -18,9 +18,11 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import backup_dados
+import os_regras
 
 try:
   import weasyprint
@@ -30,7 +32,38 @@ except ImportError:
   TEM_WEASYPRINT = False
 
 app = Flask(__name__)
-app.secret_key = "chave_mestra_manutencao_predial_segura_2026"
+
+
+def _chave_de_sessao():
+  """SECRET_KEY do ambiente; no aparelho, gera e guarda uma chave própria."""
+  do_ambiente = os.environ.get("SECRET_KEY") or os.environ.get(
+      "FLASK_SECRET_KEY"
+  )
+  if do_ambiente:
+    return do_ambiente
+  pasta = os.environ.get(
+      "ANDROID_PRIVATE", os.path.dirname(os.path.abspath(__file__))
+  )
+  caminho = os.path.join(pasta, ".secret_key")
+  try:
+    if os.path.exists(caminho):
+      with open(caminho, encoding="utf-8") as f:
+        guardada = f.read().strip()
+      if guardada:
+        return guardada
+    nova = secrets.token_hex(32)
+    with open(caminho, "w", encoding="utf-8") as f:
+      f.write(nova)
+    try:
+      os.chmod(caminho, 0o600)
+    except OSError:
+      pass
+    return nova
+  except OSError:
+    return secrets.token_hex(32)
+
+
+app.secret_key = _chave_de_sessao()
 
 GLOBAL_WEBVIEW = None
 GLOBAL_ACTIVITY = None
@@ -120,6 +153,15 @@ def init_db():
           "ALTER TABLE ordens_servico ADD COLUMN IF NOT EXISTS foto_problema"
           " TEXT;"
       )
+      for coluna, tipo in (
+          ("prioridade", "TEXT DEFAULT 'NORMAL'"),
+          ("prazo", "TEXT"),
+          ("foto_concluido", "TEXT"),
+      ):
+        db.execute(
+            f"ALTER TABLE ordens_servico ADD COLUMN IF NOT EXISTS {coluna}"
+            f" {tipo};"
+        )
       db.execute("""
                 CREATE TABLE IF NOT EXISTS preventivas (
                     id SERIAL PRIMARY KEY,
@@ -156,13 +198,17 @@ def init_db():
                     foto_base64 TEXT
                 );
             """)
+      db.execute(
+          "ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS trocar_senha"
+          " INTEGER DEFAULT 0;"
+      )
       cur = db.execute("SELECT id FROM usuarios WHERE usuario = 'admin'")
       if not cur.fetchone():
         senha_hash = generate_password_hash("12345")
         db.execute(
             """
-                    INSERT INTO usuarios (usuario, senha, nome, nivel, foto_base64)
-                    VALUES ('admin', ?, 'Administrador Principal', 'admin', '')
+                    INSERT INTO usuarios (usuario, senha, nome, nivel, foto_base64, trocar_senha)
+                    VALUES ('admin', ?, 'Administrador Principal', 'admin', '', 1)
                 """,
             (senha_hash,),
         )
@@ -188,6 +234,17 @@ def init_db():
       cols = [c[1] for c in cur.fetchall()]
       if "foto_problema" not in cols:
         db.execute("ALTER TABLE ordens_servico ADD COLUMN foto_problema TEXT")
+      if "prioridade" not in cols:
+        db.execute(
+            "ALTER TABLE ordens_servico ADD COLUMN prioridade"
+            " TEXT DEFAULT 'NORMAL'"
+        )
+      if "prazo" not in cols:
+        db.execute("ALTER TABLE ordens_servico ADD COLUMN prazo TEXT")
+      if "foto_concluido" not in cols:
+        db.execute(
+            "ALTER TABLE ordens_servico ADD COLUMN foto_concluido TEXT"
+        )
 
       db.execute("""
                 CREATE TABLE IF NOT EXISTS preventivas (
@@ -228,14 +285,18 @@ def init_db():
       cols_u = [c[1] for c in cur_u.fetchall()]
       if "foto_base64" not in cols_u:
         db.execute("ALTER TABLE usuarios ADD COLUMN foto_base64 TEXT")
+      if "trocar_senha" not in cols_u:
+        db.execute(
+            "ALTER TABLE usuarios ADD COLUMN trocar_senha INTEGER DEFAULT 0"
+        )
 
       cur_adm = db.execute("SELECT id FROM usuarios WHERE usuario = 'admin'")
       if not cur_adm.fetchone():
         senha_hash = generate_password_hash("12345")
         db.execute(
             """
-                    INSERT INTO usuarios (usuario, senha, nome, nivel, foto_base64)
-                    VALUES ('admin', ?, 'Administrador Principal', 'admin', '')
+                    INSERT INTO usuarios (usuario, senha, nome, nivel, foto_base64, trocar_senha)
+                    VALUES ('admin', ?, 'Administrador Principal', 'admin', '', 1)
                 """,
             (senha_hash,),
         )
@@ -319,17 +380,16 @@ def injetar_usuario_logado():
 
 @app.before_request
 def checar_autenticacao():
-  rotas_livres = [
-      "login",
-      "static",
-      "recibo",
-      "ping",
-      "api_status_sync",
-      "compartilhar_whatsapp",
-      "acao_imprimir",
-  ]
+  rotas_livres = ["login", "static", "ping"]
   if request.endpoint not in rotas_livres and "usuario" not in session:
     return redirect(url_for("login"))
+  if session.get("trocar_senha") and request.endpoint not in (
+      "trocar_senha",
+      "logout",
+      "static",
+      "ping",
+  ):
+    return redirect(url_for("trocar_senha"))
 
 
 @app.route("/ping")
@@ -339,16 +399,16 @@ def ping():
 
 @app.errorhandler(Exception)
 def tratar_erro(e):
-  erro_detalhado = traceback.format_exc()
+  if isinstance(e, HTTPException):
+    return e
+  app.logger.exception("Erro interno: %s", e)
   return (
-      f"<div style='padding:16px; font-family:sans-serif; color:#991b1b;'>"
-      f"<h3>Ocorreu um erro no servidor:</h3>"
-      f"<pre"
-      f" style='background:#fee2e2;border:1px solid"
-      f" #ef4444;padding:12px;border-radius:8px;font-size:11px;overflow-x:auto;'>{erro_detalhado}</pre>"
-      f"<br><a href='/' style='padding:10px"
-      f" 20px;background:#00639b;color:#fff;text-decoration:none;border-radius:24px;font-weight:bold;'>Voltar"
-      f" ao Início</a></div>",
+      "<div style='padding:16px; font-family:sans-serif; color:#991b1b;'>"
+      "<h3>Ocorreu um erro. Tente de novo.</h3>"
+      "<p>Se continuar, avise o administrador do sistema.</p>"
+      "<br><a href='/' style='padding:10px"
+      " 20px;background:#00639b;color:#fff;text-decoration:none;border-radius:24px;font-weight:bold;'>Voltar"
+      " ao Início</a></div>",
       500,
   )
 
@@ -492,11 +552,29 @@ LOGIN_HTML = """<!DOCTYPE html>
             </button>
         </form>
         <div class="text-center mt-4 pt-3 border-top">
-            <span class="text-muted" style="font-size: 0.78rem;">Padrão: Usuário <strong>admin</strong> | Senha <strong>12345</strong></span>
+            <span class="text-muted" style="font-size: 0.78rem;">Primeiro acesso: use o usuário e a senha padrão do administrador e troque a senha em seguida.</span>
         </div>
     </div>
 </body>
 </html>"""
+
+TROCAR_SENHA_HTML = """<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trocar senha &bull; {{ cfg['nome_empresa'] }}</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>body{background:#f8f9ff;font-family:system-ui,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}.cardx{background:#fff;border-radius:28px;border:1px solid #c3c7d0;max-width:400px;width:100%;padding:36px 30px}.m3-input{background:#f2f3f9;border:1px solid #c3c7d0;border-radius:16px;padding:14px 18px;width:100%}.btnx{background:#00639b;color:#fff;border:none;border-radius:9999px;padding:14px 24px;font-weight:700;width:100%}</style>
+</head><body><div class="cardx">
+<h4 class="fw-bold">Troque sua senha</h4>
+<p class="text-muted small">Por segurança, a senha padrão precisa ser trocada no primeiro acesso.</p>
+{% if erro %}<div class="alert alert-danger py-2 px-3 small">{{ erro }}</div>{% endif %}
+<form method="POST">
+<div class="mb-3"><label class="form-label small fw-bold">NOVA SENHA (mín. 6):</label>
+<input type="password" name="nova_senha" class="m3-input" required autofocus></div>
+<div class="mb-4"><label class="form-label small fw-bold">CONFIRME:</label>
+<input type="password" name="confirmacao" class="m3-input" required></div>
+<button type="submit" class="btnx">Salvar nova senha</button>
+</form></div></body></html>"""
 
 BASE_HTML = """<!DOCTYPE html>
 <html lang="pt-BR">
@@ -872,6 +950,9 @@ INDEX_BODY = """
     </div>
 </div>
 
+{% if os_vencidas %}
+<div class="alert alert-danger rounded-4 fw-bold">⚠️ {{ os_vencidas }} ordem(ns) de serviço vencida(s) aguardando atendimento.</div>
+{% endif %}
 <div class="m3-card overflow-hidden">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0" id="tabelaM3">
@@ -911,22 +992,35 @@ INDEX_BODY = """
                         {% if os['operador'] %}
                             <span class="fw-semibold text-dark">{{ os['operador'] }}</span>
                         {% else %}
-                            <a href="/assumir-os/{{ os['id'] }}" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill small" title="Assumir esta OS">
-                                <span class="material-symbols-rounded fs-6 align-middle">front_hand</span> Assumir
-                            </a>
+                            <form method="POST" action="/assumir-os/{{ os['id'] }}" class="d-inline">
+                                <button type="submit" class="btn btn-sm btn-outline-primary py-0 px-2 rounded-pill small" title="Assumir esta OS">
+                                    <span class="material-symbols-rounded fs-6 align-middle">front_hand</span> Assumir
+                                </button>
+                            </form>
                         {% endif %}
                     </td>
                     <td class="small text-muted">{{ os['data_abertura'] }}</td>
                     <td>
                         {% if os['status'] == 'ABERTA' %}
                             <span class="m3-badge-aberta"><span class="material-symbols-rounded fs-6">schedule</span> ABERTA</span>
+                        {% elif os['status'] == 'EM ANDAMENTO' %}
+                            <span class="badge bg-primary rounded-pill"><span class="material-symbols-rounded fs-6">engineering</span> EM ANDAMENTO</span>
                         {% else %}
                             <span class="m3-badge-concluida"><span class="material-symbols-rounded fs-6">check</span> CONCLUÍDA</span>
+                        {% endif %}
+                        {% if os['prioridade'] and os['prioridade'] != 'NORMAL' %}
+                            <span class="badge {% if os['prioridade'] in ['ALTA','URGENTE'] %}bg-danger{% else %}bg-secondary{% endif %} rounded-pill">{{ os['prioridade'] }}</span>
+                        {% endif %}
+                        {% if os['prazo'] %}
+                            <div class="small {% if os['status'] != 'CONCLUÍDA' and os['prazo'] < hoje_iso %}text-danger fw-bold{% else %}text-muted{% endif %}">
+                                Prazo: {{ os['prazo'][8:10] }}/{{ os['prazo'][5:7] }}/{{ os['prazo'][:4] }}
+                                {% if os['status'] != 'CONCLUÍDA' and os['prazo'] < hoje_iso %}⚠️ VENCIDA{% endif %}
+                            </div>
                         {% endif %}
                     </td>
                     <td class="text-end pe-4">
                         <div class="d-inline-flex align-items-center gap-1">
-                            {% if os['status'] == 'ABERTA' %}
+                            {% if os['status'] in ['ABERTA', 'EM ANDAMENTO'] %}
                                 <a href="/finalizar/{{ os['id'] }}" class="m3-btn-tonal py-1 px-3" title="Executar e finalizar">
                                     <span class="material-symbols-rounded fs-6">build</span> Executar
                                 </a>
@@ -935,9 +1029,11 @@ INDEX_BODY = """
                                     <span class="material-symbols-rounded fs-6">receipt_long</span> Recibo
                                 </a>
                             {% endif %}
-                            <a href="/excluir/{{ os['id'] }}" class="m3-btn-danger" onclick="return confirm('Deseja realmente excluir a requisição #{{ '%05d' % os['id'] }}?');" title="Excluir requisição">
-                                <span class="material-symbols-rounded fs-6">delete</span>
-                            </a>
+                            <form method="POST" action="/excluir/{{ os['id'] }}" class="d-inline" onsubmit="return confirm('Deseja realmente excluir a requisição #{{ '%05d' % os['id'] }}?');">
+                                <button type="submit" class="m3-btn-danger" title="Excluir requisição">
+                                    <span class="material-symbols-rounded fs-6">delete</span>
+                                </button>
+                            </form>
                         </div>
                     </td>
                 </tr>
@@ -1010,6 +1106,22 @@ NOVA_BODY = """
                 <div class="mb-3">
                     <label class="form-label small fw-bold text-uppercase text-secondary">DESCRIÇÃO DA OCORRÊNCIA:</label>
                     <textarea name="problema" rows="3" class="form-control m3-input" placeholder="Descreva ruídos, vazamento, falhas ou defeito visual..." required></textarea>
+                </div>
+
+                <div class="row g-3 mb-3">
+                    <div class="col-12 col-md-6">
+                        <label class="form-label small fw-bold text-uppercase text-secondary">PRIORIDADE:</label>
+                        <select name="prioridade" class="form-control m3-input">
+                            <option value="BAIXA">Baixa</option>
+                            <option value="NORMAL" selected>Normal</option>
+                            <option value="ALTA">Alta</option>
+                            <option value="URGENTE">Urgente</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label small fw-bold text-uppercase text-secondary">PRAZO (opcional):</label>
+                        <input type="date" name="prazo" class="form-control m3-input">
+                    </div>
                 </div>
 
                 <div class="mb-4 p-3 bg-light rounded-4 border">
@@ -1162,15 +1274,19 @@ PREVENTIVAS_BODY = """
                     </td>
                     <td class="text-end pe-4">
                         <div class="d-inline-flex align-items-center gap-1">
-                            <a href="/gerar-preventiva-agora/{{ p['id'] }}" class="m3-btn-tonal py-1 px-2" title="Disparar Ordem de Serviço Imediatamente">
-                                <span class="material-symbols-rounded fs-6">play_arrow</span> Disparar
-                            </a>
+                            <form method="POST" action="/gerar-preventiva-agora/{{ p['id'] }}" class="d-inline">
+                                <button type="submit" class="m3-btn-tonal py-1 px-2" title="Disparar Ordem de Serviço Imediatamente">
+                                    <span class="material-symbols-rounded fs-6">play_arrow</span> Disparar
+                                </button>
+                            </form>
                             <a href="/editar-preventiva/{{ p['id'] }}" class="m3-btn-tonal py-1 px-2" title="Editar Rotina">
                                 <span class="material-symbols-rounded fs-6">edit</span>
                             </a>
-                            <a href="/excluir-preventiva/{{ p['id'] }}" class="m3-btn-danger py-1 px-2" onclick="return confirm('Deseja excluir esta rotina preventiva?');" title="Excluir Rotina">
-                                <span class="material-symbols-rounded fs-6">delete</span>
-                            </a>
+                            <form method="POST" action="/excluir-preventiva/{{ p['id'] }}" class="d-inline" onsubmit="return confirm('Deseja excluir esta rotina preventiva?');">
+                                <button type="submit" class="m3-btn-danger py-1 px-2" title="Excluir Rotina">
+                                    <span class="material-symbols-rounded fs-6">delete</span>
+                                </button>
+                            </form>
                         </div>
                     </td>
                 </tr>
@@ -1329,6 +1445,7 @@ FINALIZAR_BODY = """
             </div>
 
             <form method="POST">
+                <input type="hidden" name="foto_concluido" id="foto_concluido" value="">
                 <div class="row g-3 mb-3">
                     <div class="col-12 col-md-6">
                         <label class="form-label small fw-bold text-uppercase text-secondary">Técnico / Operador:</label>
@@ -1341,11 +1458,41 @@ FINALIZAR_BODY = """
                 </div>
                 <div class="mb-3"><label class="form-label small fw-bold text-uppercase text-secondary">Peças & Insumos Aplicados:</label><input type="text" name="pecas" class="form-control m3-input" placeholder="Ex: 1x Relé térmico, 2x Vedações, 1L Óleo lubrificante"></div>
                 <div class="mb-4"><label class="form-label small fw-bold text-uppercase text-secondary">Serviço Técnico Executado:</label><textarea name="servico_executado" rows="4" class="form-control m3-input" placeholder="Descreva os reparos feitos, medições, testes e laudo da manutenção..." required></textarea></div>
+                <div class="mb-4 p-3 bg-light rounded-4 border">
+                    <label class="form-label small fw-bold text-uppercase text-secondary d-block">FOTO DO SERVIÇO CONCLUÍDO (opcional):</label>
+                    <img id="previewConcluido" style="width:100%;max-height:220px;object-fit:contain;display:none;border-radius:12px;">
+                    <label class="m3-btn-tonal w-100 py-2 text-center mt-2" style="cursor:pointer;">
+                        <span class="material-symbols-rounded fs-5 align-middle">photo_camera</span> Tirar / escolher foto
+                        <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="processarFotoConcluido(this)">
+                    </label>
+                </div>
                 <div class="d-flex justify-content-between align-items-center pt-2">
                     <a href="/" class="m3-btn-tonal">Voltar</a>
                     <button type="submit" class="m3-btn-filled" style="background-color: #007a3d;"><span class="material-symbols-rounded">print</span> Concluir & Emitir Recibo</button>
                 </div>
             </form>
+            <script>
+            function processarFotoConcluido(input){
+              if(!input.files||!input.files[0])return;
+              const reader=new FileReader();
+              reader.onload=function(e){
+                const img=new Image();
+                img.onload=function(){
+                  const canvas=document.createElement('canvas');const maxDim=1280;
+                  let w=img.width,h=img.height;
+                  if(w>maxDim||h>maxDim){if(w>h){h=Math.round(h*maxDim/w);w=maxDim;}else{w=Math.round(w*maxDim/h);h=maxDim;}}
+                  canvas.width=w;canvas.height=h;
+                  canvas.getContext('2d').drawImage(img,0,0,w,h);
+                  const b64=canvas.toDataURL('image/jpeg',0.85);
+                  document.getElementById('foto_concluido').value=b64;
+                  const prev=document.getElementById('previewConcluido');
+                  prev.src=b64;prev.style.display='block';
+                };
+                img.src=e.target.result;
+              };
+              reader.readAsDataURL(input.files[0]);
+            }
+            </script>
         </div>
     </div>
 </div>
@@ -1573,9 +1720,11 @@ USUARIOS_BODY = """
                                     {% endif %}
 
                                     {% if eh_admin and u['usuario'] != 'admin' and u['usuario'] != usuario_logado %}
-                                        <a href="/excluir-usuario/{{ u['id'] }}" class="m3-btn-danger" onclick="return confirm('Deseja excluir o usuário {{ u['usuario'] }}?');" title="Excluir Usuário">
-                                            <span class="material-symbols-rounded fs-6">delete</span>
-                                        </a>
+                                        <form method="POST" action="/excluir-usuario/{{ u['id'] }}" class="d-inline" onsubmit="return confirm('Deseja excluir o usuário {{ u['usuario'] }}?');">
+                                            <button type="submit" class="m3-btn-danger" title="Excluir Usuário">
+                                                <span class="material-symbols-rounded fs-6">delete</span>
+                                            </button>
+                                        </form>
                                     {% endif %}
                                 </div>
                             </td>
@@ -1812,7 +1961,9 @@ if (window.location.search.indexOf('print=1') !== -1) {
     </table>
   </div>
 
-  <div class="box-section"><div class="box-title">Serviço Técnico Realizado:</div><div class="box-content">{{ os['servico_executado'] or 'Em andamento' }}</div></div>
+  <div class="box-section"><div class="box-title">Serviço Técnico Realizado:</div><div class="box-content">{{ os['servico_executado'] or 'Em andamento' }}</div>
+  {% if os['foto_concluido'] %}<div style="margin-top:6px;"><div class="box-title">Foto do Serviço Concluído:</div><img src="{{ os['foto_concluido'] }}" style="max-width:180px;max-height:140px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;"></div>{% endif %}
+  </div>
   <div class="box-section"><div class="box-title">Peças & Materiais Utilizados:</div><div class="box-content">{{ os['pecas'] or 'Nenhum material/peça extra cadastrado' }}</div></div>
 
   <table class="signatures">
@@ -1877,6 +2028,13 @@ def login():
       session["usuario"] = user_row["usuario"]
       session["nome"] = user_row["nome"]
       session["nivel"] = user_row["nivel"] or "comum"
+      try:
+        flag = user_row["trocar_senha"]
+      except (KeyError, IndexError):
+        flag = 0
+      if os_regras.precisa_trocar_senha(senha, flag):
+        session["trocar_senha"] = True
+        return redirect(url_for("trocar_senha"))
       return redirect(url_for("index"))
     else:
       erro = "Usuário ou senha inválidos. Tente novamente."
@@ -1889,6 +2047,26 @@ def logout():
   return redirect(url_for("login"))
 
 
+@app.route("/trocar-senha", methods=["GET", "POST"])
+def trocar_senha():
+  cfg = obter_configuracoes()
+  erro = None
+  if request.method == "POST":
+    nova = request.form.get("nova_senha", "")
+    confirmacao = request.form.get("confirmacao", "")
+    erro = os_regras.senha_nova_valida(nova, confirmacao)
+    if not erro:
+      with get_db() as db:
+        db.execute(
+            "UPDATE usuarios SET senha = ?, trocar_senha = 0"
+            " WHERE usuario = ?",
+            (generate_password_hash(nova), session.get("usuario")),
+        )
+      session.pop("trocar_senha", None)
+      return redirect(url_for("index"))
+  return render_template_string(TROCAR_SENHA_HTML, cfg=cfg, erro=erro)
+
+
 @app.route("/")
 def index():
   verificar_gerar_preventivas()
@@ -1898,8 +2076,17 @@ def index():
         "SELECT * FROM ordens_servico ORDER BY id DESC"
     ).fetchall()
     total_os = len(ordens)
-    os_abertas = sum(1 for o in ordens if o["status"] == "ABERTA")
+    os_abertas = sum(
+        1 for o in ordens if o["status"] in os_regras.STATUS_ABERTOS
+    )
     os_concluidas = sum(1 for o in ordens if o["status"] == "CONCLUÍDA")
+    os_vencidas = sum(
+        1
+        for o in ordens
+        if os_regras.os_vencida(
+            o["prazo"] if "prazo" in o.keys() else "", o["status"]
+        )
+    )
     total_prev = db.execute(
         "SELECT COUNT(*) FROM preventivas WHERE ativo = 1"
     ).fetchone()[0]
@@ -1911,6 +2098,8 @@ def index():
       total_os=total_os,
       os_abertas=os_abertas,
       os_concluidas=os_concluidas,
+      os_vencidas=os_vencidas,
+      hoje_iso=datetime.now().strftime("%Y-%m-%d"),
       total_preventivas=total_prev,
   )
 
@@ -1923,16 +2112,28 @@ def nova_os():
     solicitante = request.form["solicitante"].strip()
     problema = request.form["problema"].strip()
     foto_problema = request.form.get("foto_problema", "").strip()
+    prioridade = os_regras.normalizar_prioridade(
+        request.form.get("prioridade")
+    )
+    prazo = os_regras.normalizar_prazo(request.form.get("prazo"))
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
 
     with get_db() as db:
       db.execute(
           """
-                INSERT INTO ordens_servico 
-                (equipamento, solicitante, problema, data_abertura, status, foto_problema)
-                VALUES (?, ?, ?, ?, 'ABERTA', ?)
+                INSERT INTO ordens_servico
+                (equipamento, solicitante, problema, data_abertura, status, foto_problema, prioridade, prazo)
+                VALUES (?, ?, ?, ?, 'ABERTA', ?, ?, ?)
             """,
-          (equipamento, solicitante, problema, agora, foto_problema),
+          (
+              equipamento,
+              solicitante,
+              problema,
+              agora,
+              foto_problema,
+              prioridade,
+              prazo,
+          ),
       )
     return redirect(url_for("index"))
   return render_template_string(NOVA_OS_HTML, cfg=cfg)
@@ -1953,16 +2154,24 @@ def finalizar(os_id):
     data_finalizacao = request.form["data_finalizacao"].strip()
     servico_executado = request.form["servico_executado"].strip()
     pecas = request.form.get("pecas", "").strip()
+    foto_concluido = request.form.get("foto_concluido", "").strip()
 
     with get_db() as db:
       db.execute(
           """
-                UPDATE ordens_servico 
+                UPDATE ordens_servico
                 SET operador = ?, data_finalizacao = ?, servico_executado = ?,
-                    pecas = ?, status = 'CONCLUÍDA'
+                    pecas = ?, foto_concluido = ?, status = 'CONCLUÍDA'
                 WHERE id = ?
             """,
-          (operador, data_finalizacao, servico_executado, pecas, os_id),
+          (
+              operador,
+              data_finalizacao,
+              servico_executado,
+              pecas,
+              foto_concluido,
+              os_id,
+          ),
       )
     return redirect(url_for("recibo", os_id=os_id))
 
@@ -1972,7 +2181,7 @@ def finalizar(os_id):
   )
 
 
-@app.route("/excluir/<int:os_id>")
+@app.route("/excluir/<int:os_id>", methods=["POST"])
 def excluir(os_id):
   with get_db() as db:
     db.execute("DELETE FROM ordens_servico WHERE id = ?", (os_id,))
@@ -1996,13 +2205,13 @@ def baixar_pdf(os_id):
   return redirect(url_for("recibo", os_id=os_id))
 
 
-@app.route("/assumir-os/<int:os_id>")
+@app.route("/assumir-os/<int:os_id>", methods=["POST"])
 def assumir_os(os_id):
   nome_operador = session.get("nome", "Técnico")
   with get_db() as db:
     db.execute(
-        "UPDATE ordens_servico SET operador = ? WHERE id = ? AND status ="
-        " 'ABERTA'",
+        "UPDATE ordens_servico SET operador = ?, status = 'EM ANDAMENTO'"
+        " WHERE id = ? AND status = 'ABERTA'",
         (nome_operador, os_id),
     )
   return redirect(url_for("index"))
@@ -2113,7 +2322,7 @@ def editar_preventiva(prev_id):
   return render_template_string(EDITAR_PREVENTIVA_HTML, cfg=cfg, p=p)
 
 
-@app.route("/excluir-preventiva/<int:prev_id>")
+@app.route("/excluir-preventiva/<int:prev_id>", methods=["POST"])
 def excluir_preventiva(prev_id):
   with get_db() as db:
     db.execute("DELETE FROM preventivas WHERE id = ?", (prev_id,))
@@ -2122,7 +2331,7 @@ def excluir_preventiva(prev_id):
   )
 
 
-@app.route("/gerar-preventiva-agora/<int:prev_id>")
+@app.route("/gerar-preventiva-agora/<int:prev_id>", methods=["POST"])
 def gerar_preventiva_agora(prev_id):
   with get_db() as db:
     p = db.execute(
@@ -2329,7 +2538,7 @@ def editar_usuario(user_id):
   )
 
 
-@app.route("/excluir-usuario/<int:user_id>")
+@app.route("/excluir-usuario/<int:user_id>", methods=["POST"])
 def excluir_usuario(user_id):
   with get_db() as db:
     user_logado = db.execute(
