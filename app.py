@@ -22,6 +22,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import backup_dados
+import historico_os
 import os_regras
 import relatorio_mensal
 import servidor_config
@@ -204,6 +205,16 @@ def init_db():
           "ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS trocar_senha"
           " INTEGER DEFAULT 0;"
       )
+      db.execute("""
+                CREATE TABLE IF NOT EXISTS os_historico (
+                    id SERIAL PRIMARY KEY,
+                    os_id INTEGER NOT NULL,
+                    tipo TEXT NOT NULL,
+                    autor TEXT,
+                    texto TEXT,
+                    data_hora TEXT NOT NULL
+                );
+            """)
       cur = db.execute("SELECT id FROM usuarios WHERE usuario = 'admin'")
       if not cur.fetchone():
         senha_hash = generate_password_hash("12345")
@@ -291,6 +302,16 @@ def init_db():
         db.execute(
             "ALTER TABLE usuarios ADD COLUMN trocar_senha INTEGER DEFAULT 0"
         )
+      db.execute("""
+                CREATE TABLE IF NOT EXISTS os_historico (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    os_id INTEGER NOT NULL,
+                    tipo TEXT NOT NULL,
+                    autor TEXT,
+                    texto TEXT,
+                    data_hora TEXT NOT NULL
+                );
+            """)
 
       cur_adm = db.execute("SELECT id FROM usuarios WHERE usuario = 'admin'")
       if not cur_adm.fetchone():
@@ -309,6 +330,33 @@ def init_db():
 init_db()
 
 
+def _inserir_e_obter_id(db, sql, params):
+  """INSERT devolvendo o id novo (SQLite e PostgreSQL)."""
+  if IS_POSTGRES:
+    cur = db.execute(sql.rstrip().rstrip(";") + " RETURNING id", params)
+    linha = cur.fetchone()
+    return linha[0] if linha else None
+  cur = db.execute(sql, params)
+  return cur.lastrowid
+
+
+def registrar_evento(db, os_id, tipo, autor, texto=""):
+  """Grava um evento na linha do tempo da OS (abertura, assumida etc.)."""
+  if not os_id:
+    return
+  db.execute(
+      "INSERT INTO os_historico (os_id, tipo, autor, texto, data_hora)"
+      " VALUES (?, ?, ?, ?, ?)",
+      (
+          os_id,
+          historico_os.normalizar_tipo(tipo),
+          str(autor or "").strip(),
+          str(texto or "").strip()[:historico_os.MAX_COMENTARIO],
+          datetime.now().strftime("%d/%m/%Y %H:%M"),
+      ),
+  )
+
+
 def verificar_gerar_preventivas():
   hoje_iso = datetime.now().strftime("%Y-%m-%d")
   with get_db() as db:
@@ -324,13 +372,15 @@ def verificar_gerar_preventivas():
       )
       solic = f"Preventiva ({p['solicitante']})"
 
-      db.execute(
+      novo_id = _inserir_e_obter_id(
+          db,
           """
                 INSERT INTO ordens_servico (equipamento, solicitante, problema, data_abertura, status, foto_problema)
                 VALUES (?, ?, ?, ?, 'ABERTA', '')
             """,
           (p["equipamento"], solic, desc_os, agora_str),
       )
+      registrar_evento(db, novo_id, "ABERTURA", solic, desc_os)
 
       try:
         dt_base = datetime.strptime(p["proxima_data"], "%Y-%m-%d")
@@ -938,21 +988,65 @@ INDEX_BODY = """
 </div>
 
 <div class="m3-card p-3 mb-4">
-    <div class="row align-items-center g-3">
-        <div class="col-12 col-md-6">
-            <div class="d-flex align-items-center gap-2 bg-light px-3 rounded-pill border">
-                <span class="material-symbols-rounded text-secondary">search</span>
-                <input type="text" id="filtroM3" class="form-control border-0 bg-transparent py-2" placeholder="Buscar por equipamento, técnico ou solicitante..." onkeyup="filtrarOrdens()">
+    <form method="GET" action="/" id="formFiltros">
+        <div class="row align-items-center g-3">
+            <div class="col-12 col-md-6">
+                <div class="d-flex align-items-center gap-2 bg-light px-3 rounded-pill border">
+                    <span class="material-symbols-rounded text-secondary">search</span>
+                    <input type="text" name="q" id="filtroM3" class="form-control border-0 bg-transparent py-2" placeholder="Buscar por equipamento, técnico ou solicitante..." value="{{ filtro_texto }}">
+                    <button type="submit" class="btn btn-sm btn-primary rounded-pill px-3">Buscar</button>
+                </div>
+            </div>
+            <div class="col-12 col-md-6">
+                <div class="m3-segmented-tabs">
+                    <a class="m3-tab-item text-decoration-none {% if filtro_status == 'todas' %}active{% endif %}" href="/?status=todas&q={{ filtro_texto|urlencode }}&prioridade={{ filtro_prioridade }}&operador={{ filtro_operador|urlencode }}{% if filtro_vencidas %}&vencidas=1{% endif %}">Todas ({{ total_os }})</a>
+                    <a class="m3-tab-item text-decoration-none {% if filtro_status == 'abertas' %}active{% endif %}" href="/?status=abertas&q={{ filtro_texto|urlencode }}&prioridade={{ filtro_prioridade }}&operador={{ filtro_operador|urlencode }}{% if filtro_vencidas %}&vencidas=1{% endif %}">Abertas ({{ os_abertas }})</a>
+                    <a class="m3-tab-item text-decoration-none {% if filtro_status == 'concluida' %}active{% endif %}" href="/?status=concluida&q={{ filtro_texto|urlencode }}&prioridade={{ filtro_prioridade }}&operador={{ filtro_operador|urlencode }}{% if filtro_vencidas %}&vencidas=1{% endif %}">Concluídas ({{ os_concluidas }})</a>
+                </div>
             </div>
         </div>
-        <div class="col-12 col-md-6">
-            <div class="m3-segmented-tabs">
-                <div class="m3-tab-item active" id="tab-todas" onclick="selecionarAba('todas')">Todas ({{ total_os }})</div>
-                <div class="m3-tab-item" id="tab-abertas" onclick="selecionarAba('aberta')">Abertas ({{ os_abertas }})</div>
-                <div class="m3-tab-item" id="tab-concluidas" onclick="selecionarAba('concluida')">Concluídas ({{ os_concluidas }})</div>
+        <div class="row g-2 mt-2 align-items-end">
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-bold text-uppercase text-secondary mb-1">Status</label>
+                <select name="status" class="form-control m3-input py-1" onchange="this.form.submit()">
+                    <option value="todas" {% if filtro_status == 'todas' %}selected{% endif %}>Todas</option>
+                    <option value="abertas" {% if filtro_status == 'abertas' %}selected{% endif %}>Abertas (aguardando + em andamento)</option>
+                    <option value="aberta" {% if filtro_status == 'aberta' %}selected{% endif %}>Só aguardando</option>
+                    <option value="em_andamento" {% if filtro_status == 'em_andamento' %}selected{% endif %}>Em andamento</option>
+                    <option value="concluida" {% if filtro_status == 'concluida' %}selected{% endif %}>Concluídas</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <label class="form-label small fw-bold text-uppercase text-secondary mb-1">Prioridade</label>
+                <select name="prioridade" class="form-control m3-input py-1" onchange="this.form.submit()">
+                    <option value="" {% if not filtro_prioridade %}selected{% endif %}>Todas</option>
+                    {% for prio in ['BAIXA', 'NORMAL', 'ALTA', 'URGENTE'] %}
+                    <option value="{{ prio }}" {% if filtro_prioridade == prio %}selected{% endif %}>{{ prio|capitalize }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-3">
+                <label class="form-label small fw-bold text-uppercase text-secondary mb-1">Técnico</label>
+                <select name="operador" class="form-control m3-input py-1" onchange="this.form.submit()">
+                    <option value="" {% if not filtro_operador %}selected{% endif %}>Todos</option>
+                    <option value="__sem_tecnico__" {% if filtro_operador == '__sem_tecnico__' %}selected{% endif %}>Sem técnico</option>
+                    {% for tecnico in tecnicos %}
+                    <option value="{{ tecnico }}" {% if filtro_operador == tecnico %}selected{% endif %}>{{ tecnico }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-6 col-md-2">
+                <div class="form-check py-2">
+                    <input class="form-check-input" type="checkbox" name="vencidas" value="1" id="filtroVencidas" {% if filtro_vencidas %}checked{% endif %} onchange="this.form.submit()">
+                    <label class="form-check-label fw-semibold" for="filtroVencidas">Só vencidas</label>
+                </div>
+            </div>
+            <div class="col-12 col-md-2 d-flex align-items-center gap-2 py-1">
+                <a href="/" class="m3-btn-tonal py-1 px-3">Limpar filtros</a>
             </div>
         </div>
-    </div>
+        <div class="small text-muted mt-2">Mostrando <b>{{ ordens|length }}</b> de <b>{{ total_os }}</b> ordem(ns) de serviço.</div>
+    </form>
 </div>
 
 {% if os_vencidas %}
@@ -1025,6 +1119,9 @@ INDEX_BODY = """
                     </td>
                     <td class="text-end pe-4">
                         <div class="d-inline-flex align-items-center gap-1">
+                            <a href="/os/{{ os['id'] }}/historico" class="m3-btn-tonal py-1 px-2" title="Histórico e comentários">
+                                <span class="material-symbols-rounded fs-6">history</span>
+                            </a>
                             {% if os['status'] in ['ABERTA', 'EM ANDAMENTO'] %}
                                 <a href="/finalizar/{{ os['id'] }}" class="m3-btn-tonal py-1 px-3" title="Executar e finalizar">
                                     <span class="material-symbols-rounded fs-6">build</span> Executar
@@ -1046,7 +1143,7 @@ INDEX_BODY = """
                 <tr>
                     <td colspan="8" class="text-center py-5 text-muted">
                         <span class="material-symbols-rounded fs-1 d-block mb-2 text-secondary">inbox</span>
-                        Nenhuma ordem de serviço cadastrada no momento.
+                        {% if total_os %}Nenhuma ordem de serviço com esses filtros. <a href="/">Limpar filtros</a>{% else %}Nenhuma ordem de serviço cadastrada no momento.{% endif %}
                     </td>
                 </tr>
                 {% endfor %}
@@ -1055,30 +1152,75 @@ INDEX_BODY = """
     </div>
 </div>
 
-<script>
-let abaAtiva = 'todas';
 
-function selecionarAba(tipo) {
-    abaAtiva = tipo;
-    document.querySelectorAll('.m3-tab-item').forEach(el => el.classList.remove('active'));
-    if (tipo === 'todas') document.getElementById('tab-todas').classList.add('active');
-    if (tipo === 'aberta') document.getElementById('tab-abertas').classList.add('active');
-    if (tipo === 'concluida') document.getElementById('tab-concluidas').classList.add('active');
-    filtrarOrdens();
-}
+"""
 
-function filtrarOrdens() {
-    let filtroTexto = document.getElementById("filtroM3").value.toLowerCase();
-    let linhas = document.querySelectorAll(".linha-os");
-    linhas.forEach(linha => {
-        let statusLinha = linha.getAttribute("data-status");
-        let textoLinha = linha.textContent.toLowerCase();
-        let passaAba = (abaAtiva === 'todas') || (statusLinha.indexOf(abaAtiva) > -1);
-        let passaTexto = textoLinha.indexOf(filtroTexto) > -1;
-        linha.style.display = (passaAba && passaTexto) ? "" : "none";
-    });
-}
-</script>
+HISTORICO_BODY = """
+<div class="row justify-content-center">
+    <div class="col-12 col-lg-9">
+        <div class="m3-card p-4 p-md-5 mb-4">
+            <div class="d-flex align-items-center gap-3 mb-3">
+                <div class="m3-icon-badge" style="background: var(--md-sys-color-secondary-container);"><span class="material-symbols-rounded fs-2 text-primary">history</span></div>
+                <div>
+                    <h4 class="fw-bold mb-0">OS #{{ "%05d" % os['id'] }} — {{ os['equipamento'] }}</h4>
+                    <span class="text-muted small">Histórico e comentários do chamado</span>
+                </div>
+            </div>
+            <div class="row g-2 small">
+                <div class="col-6 col-md-3"><b>Status:</b> {{ os['status'] }}</div>
+                <div class="col-6 col-md-3"><b>Prioridade:</b> {{ os['prioridade'] or 'NORMAL' }}</div>
+                <div class="col-6 col-md-3"><b>Solicitante:</b> {{ os['solicitante'] }}</div>
+                <div class="col-6 col-md-3"><b>Técnico:</b> {{ os['operador'] or 'Não atribuído' }}</div>
+                <div class="col-12"><b>Problema:</b> {{ os['problema'] }}</div>
+                {% if os['prazo'] %}<div class="col-6 col-md-3"><b>Prazo:</b> {{ os['prazo'][8:10] }}/{{ os['prazo'][5:7] }}/{{ os['prazo'][:4] }}</div>{% endif %}
+            </div>
+            {% if os['foto_problema'] %}
+            <div class="mt-3"><img src="{{ os['foto_problema'] }}" style="max-width: 100%; max-height: 260px; object-fit: contain; border-radius: 12px; border: 1px solid #cbd5e1;" alt="Foto do defeito"></div>
+            {% endif %}
+            <div class="d-flex flex-wrap gap-2 mt-3">
+                {% if os['status'] in ['ABERTA', 'EM ANDAMENTO'] %}
+                <a href="/finalizar/{{ os['id'] }}" class="m3-btn-tonal py-1 px-3"><span class="material-symbols-rounded fs-6">build</span> Executar</a>
+                {% else %}
+                <a href="/recibo/{{ os['id'] }}" class="m3-btn-tonal py-1 px-3"><span class="material-symbols-rounded fs-6">receipt_long</span> Recibo</a>
+                {% endif %}
+                <a href="/" class="m3-btn-tonal py-1 px-3">Voltar à lista</a>
+            </div>
+        </div>
+
+        <div class="m3-card p-4 p-md-5 mb-4">
+            <h5 class="fw-bold mb-4"><span class="material-symbols-rounded align-middle">timeline</span> Linha do tempo</h5>
+            {% for evento in linha_do_tempo %}
+            <div class="d-flex gap-3 mb-4">
+                <div class="m3-icon-badge flex-shrink-0"><span class="material-symbols-rounded fs-5">{{ evento['icone'] }}</span></div>
+                <div class="flex-grow-1 border-bottom pb-3">
+                    <div class="d-flex flex-wrap justify-content-between gap-2">
+                        <b>{{ evento['rotulo'] }}</b>
+                        <span class="small text-muted">{{ evento['data_hora'] }}</span>
+                    </div>
+                    {% if evento['autor'] %}<div class="small text-muted">por {{ evento['autor'] }}</div>{% endif %}
+                    {% if evento['texto'] %}<div class="mt-1" style="white-space: pre-wrap;">{{ evento['texto'] }}</div>{% endif %}
+                </div>
+            </div>
+            {% else %}
+            <p class="text-muted mb-0">Ainda não há registros neste chamado.</p>
+            {% endfor %}
+        </div>
+
+        <div class="m3-card p-4 p-md-5">
+            <h5 class="fw-bold mb-3"><span class="material-symbols-rounded align-middle">chat_bubble</span> Comentar</h5>
+            {% if erro_comentario %}
+            <div class="alert alert-danger rounded-4">{{ erro_comentario }}</div>
+            {% endif %}
+            <form method="POST" action="/os/{{ os['id'] }}/comentar">
+                <textarea name="comentario" rows="3" maxlength="2000" class="form-control m3-input" placeholder="Ex: Cheguei no local, falta uma peça, volto amanhã..." required></textarea>
+                <div class="d-flex justify-content-between align-items-center mt-3">
+                    <span class="small text-muted">O comentário fica registrado com seu nome e a data/hora.</span>
+                    <button type="submit" class="m3-btn-filled py-2 px-4">Enviar comentário</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 """
 
 RELATORIO_BODY = """
@@ -2062,6 +2204,9 @@ if (window.location.search.indexOf('print=1') !== -1) {
 </html>
 """
 
+HISTORICO_HTML = BASE_HTML.replace(
+    "<!-- CORPO_DA_PAGINA -->", HISTORICO_BODY
+).replace("<!-- BOTAO_FAB_AQUI -->", "")
 RELATORIO_HTML = BASE_HTML.replace(
     "<!-- CORPO_DA_PAGINA -->", RELATORIO_BODY
 ).replace("<!-- BOTAO_FAB_AQUI -->", "")
@@ -2173,10 +2318,36 @@ def index():
         "SELECT COUNT(*) FROM preventivas WHERE ativo = 1"
     ).fetchone()[0]
 
+  filtro_texto = request.args.get("q", "").strip()
+  filtro_status = os_regras.normalizar_filtro_status(
+      request.args.get("status")
+  )
+  filtro_prioridade = str(
+      request.args.get("prioridade") or ""
+  ).strip().upper()
+  if filtro_prioridade not in os_regras.PRIORIDADES:
+    filtro_prioridade = ""
+  filtro_operador = request.args.get("operador", "").strip()
+  filtro_vencidas = request.args.get("vencidas") == "1"
+  ordens_filtradas = os_regras.filtrar_ordens(
+      ordens,
+      texto=filtro_texto,
+      status=filtro_status,
+      prioridade=filtro_prioridade,
+      operador=filtro_operador,
+      somente_vencidas=filtro_vencidas,
+  )
+
   return render_template_string(
       INDEX_HTML,
       cfg=cfg,
-      ordens=ordens,
+      ordens=ordens_filtradas,
+      filtro_texto=filtro_texto,
+      filtro_status=filtro_status,
+      filtro_prioridade=filtro_prioridade,
+      filtro_operador=filtro_operador,
+      filtro_vencidas=filtro_vencidas,
+      tecnicos=os_regras.tecnicos_das_ordens(ordens),
       total_os=total_os,
       os_abertas=os_abertas,
       os_concluidas=os_concluidas,
@@ -2219,7 +2390,8 @@ def nova_os():
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
 
     with get_db() as db:
-      db.execute(
+      novo_id = _inserir_e_obter_id(
+          db,
           """
                 INSERT INTO ordens_servico
                 (equipamento, solicitante, problema, data_abertura, status, foto_problema, prioridade, prazo)
@@ -2234,6 +2406,10 @@ def nova_os():
               prioridade,
               prazo,
           ),
+      )
+      registrar_evento(
+          db, novo_id, "ABERTURA",
+          session.get("nome") or solicitante, problema,
       )
     return redirect(url_for("index"))
   return render_template_string(NOVA_OS_HTML, cfg=cfg)
@@ -2273,6 +2449,7 @@ def finalizar(os_id):
               os_id,
           ),
       )
+      registrar_evento(db, os_id, "CONCLUSAO", operador, servico_executado)
     return redirect(url_for("recibo", os_id=os_id))
 
   agora = datetime.now().strftime("%d/%m/%Y %H:%M")
@@ -2284,6 +2461,7 @@ def finalizar(os_id):
 @app.route("/excluir/<int:os_id>", methods=["POST"])
 def excluir(os_id):
   with get_db() as db:
+    db.execute("DELETE FROM os_historico WHERE os_id = ?", (os_id,))
     db.execute("DELETE FROM ordens_servico WHERE id = ?", (os_id,))
   return redirect(url_for("index"))
 
@@ -2309,12 +2487,58 @@ def baixar_pdf(os_id):
 def assumir_os(os_id):
   nome_operador = session.get("nome", "Técnico")
   with get_db() as db:
-    db.execute(
+    cur = db.execute(
         "UPDATE ordens_servico SET operador = ?, status = 'EM ANDAMENTO'"
         " WHERE id = ? AND status = 'ABERTA'",
         (nome_operador, os_id),
     )
+    if cur.rowcount:
+      registrar_evento(db, os_id, "ASSUMIDA", nome_operador)
   return redirect(url_for("index"))
+
+
+@app.route("/os/<int:os_id>/historico")
+def os_historico(os_id):
+  cfg = obter_configuracoes()
+  with get_db() as db:
+    os_item = db.execute(
+        "SELECT * FROM ordens_servico WHERE id = ?", (os_id,)
+    ).fetchone()
+    if not os_item:
+      return "Ordem de Serviço não encontrada", 404
+    eventos = db.execute(
+        "SELECT * FROM os_historico WHERE os_id = ? ORDER BY id",
+        (os_id,),
+    ).fetchall()
+  return render_template_string(
+      HISTORICO_HTML,
+      cfg=cfg,
+      os=os_item,
+      linha_do_tempo=historico_os.montar_linha_do_tempo(os_item, eventos),
+      erro_comentario=request.args.get("erro"),
+  )
+
+
+@app.route("/os/<int:os_id>/comentar", methods=["POST"])
+def os_comentar(os_id):
+  texto, erro = historico_os.validar_comentario(
+      request.form.get("comentario")
+  )
+  with get_db() as db:
+    os_item = db.execute(
+        "SELECT id FROM ordens_servico WHERE id = ?", (os_id,)
+    ).fetchone()
+    if not os_item:
+      return "Ordem de Serviço não encontrada", 404
+    if not erro:
+      registrar_evento(
+          db, os_id, "COMENTARIO",
+          session.get("nome") or session.get("usuario") or "Usuário",
+          texto,
+      )
+  if erro:
+    return redirect(url_for("os_historico", os_id=os_id, erro=erro))
+  return redirect(url_for("os_historico", os_id=os_id))
 
 
 # ================= ROTAS DE PREVENTIVAS RECORRENTES =================
@@ -2446,13 +2670,15 @@ def gerar_preventiva_agora(prev_id):
       )
       solic = f"Preventiva ({p['solicitante']})"
 
-      db.execute(
+      novo_id = _inserir_e_obter_id(
+          db,
           """
                 INSERT INTO ordens_servico (equipamento, solicitante, problema, data_abertura, status, foto_problema)
                 VALUES (?, ?, ?, ?, 'ABERTA', '')
             """,
           (p["equipamento"], solic, desc_os, agora_str),
       )
+      registrar_evento(db, novo_id, "ABERTURA", solic, desc_os)
 
       dt_prox = datetime.now() + timedelta(days=int(p["periodicidade_dias"]))
       db.execute(
@@ -2793,6 +3019,16 @@ def backup_exportar():
     cfg = db.execute(
         "SELECT * FROM configuracoes WHERE id = 1"
     ).fetchone()
+    historico_lista = db.execute(
+        """SELECT h.tipo, h.autor, h.texto, h.data_hora,
+               o.equipamento AS os_equipamento,
+               o.solicitante AS os_solicitante,
+               o.problema AS os_problema,
+               o.data_abertura AS os_data_abertura
+        FROM os_historico h
+        JOIN ordens_servico o ON o.id = h.os_id
+        ORDER BY h.id"""
+    ).fetchall()
   agora = datetime.now()
   backup = backup_dados.montar_backup(
       ordens,
@@ -2800,6 +3036,7 @@ def backup_exportar():
       usuarios_lista,
       cfg,
       gerado_em=agora.strftime("%Y-%m-%d %H:%M"),
+      historico=historico_lista,
   )
   conteudo = backup_dados.serializar_backup(backup).encode("utf-8")
   nome = agora.strftime("manutencao-pro-backup-%Y%m%d-%H%M.json")
@@ -2850,6 +3087,16 @@ def backup_importar():
         "configuracoes": db.execute(
             "SELECT * FROM configuracoes WHERE id = 1"
         ).fetchone(),
+        "historico_os": db.execute(
+            """SELECT h.tipo, h.autor, h.texto, h.data_hora,
+               o.equipamento AS os_equipamento,
+               o.solicitante AS os_solicitante,
+               o.problema AS os_problema,
+               o.data_abertura AS os_data_abertura
+        FROM os_historico h
+        JOIN ordens_servico o ON o.id = h.os_id
+        ORDER BY h.id"""
+        ).fetchall(),
     }
     plano = backup_dados.planejar_importacao(backup, existentes)
 
@@ -2864,6 +3111,41 @@ def backup_importar():
             """,
           tuple(item[campo] for campo in backup_dados.CAMPOS_OS),
       )
+    if plano["historico_os"]:
+      mapa_os = {}
+      for linha in db.execute(
+          "SELECT id, equipamento, solicitante, problema, data_abertura"
+          " FROM ordens_servico"
+      ).fetchall():
+        chave = tuple(
+            str(linha[campo] or "").strip().lower()
+            for campo in (
+                "equipamento", "solicitante", "problema", "data_abertura",
+            )
+        )
+        mapa_os.setdefault(chave, linha["id"])
+      for item in plano["historico_os"]:
+        chave = tuple(
+            str(item.get(campo, "")).strip().lower()
+            for campo in (
+                "os_equipamento", "os_solicitante", "os_problema",
+                "os_data_abertura",
+            )
+        )
+        os_id_destino = mapa_os.get(chave)
+        if os_id_destino:
+          db.execute(
+              "INSERT INTO os_historico"
+              " (os_id, tipo, autor, texto, data_hora)"
+              " VALUES (?, ?, ?, ?, ?)",
+              (
+                  os_id_destino,
+                  historico_os.normalizar_tipo(item.get("tipo")),
+                  item.get("autor", ""),
+                  item.get("texto", ""),
+                  item.get("data_hora", ""),
+              ),
+          )
     for item in plano["preventivas"]:
       db.execute(
           """
@@ -2905,7 +3187,10 @@ def backup_importar():
       f"Usuários importados: <b>{c['usuarios_importados']}</b>"
       f" (já existentes ignorados: {c['usuarios_ignorados']})<br>"
       f"Campos de configuração preenchidos:"
-      f" <b>{c['config_campos_aplicados']}</b><br><br>"
+      f" <b>{c['config_campos_aplicados']}</b><br>"
+      f"Histórico/comentários importados:"
+      f" <b>{c['historico_importados']}</b>"
+      f" (duplicados ignorados: {c['historico_ignorados']})<br><br>"
       "Nada do que já existia foi apagado. Usuário importado entra sem"
       " senha conhecida: defina a senha dele em <b>Usuários &gt; Editar</b>"
       " antes de ele tentar entrar."

@@ -35,3 +35,63 @@ def test_senha():
   assert r.senha_nova_valida("12345", "12345")
   assert r.senha_nova_valida("segredo1", "segredo2")
   assert r.senha_nova_valida("segredo1", "segredo1") == ""
+
+
+ORDENS = [
+    {"id": 1, "equipamento": "Bomba d'água", "solicitante": "Portaria",
+     "operador": "", "problema": "Vazamento", "status": "ABERTA",
+     "prioridade": "URGENTE", "prazo": "2026-12-20"},
+    {"id": 2, "equipamento": "Elevador 01", "solicitante": "Gerência",
+     "operador": "Robson", "problema": "Ruído", "status": "EM ANDAMENTO",
+     "prioridade": "ALTA", "prazo": "2026-12-30"},
+    {"id": 3, "equipamento": "Portão", "solicitante": "Apto 302",
+     "operador": "Robson", "problema": "Travado", "status": "CONCLUÍDA",
+     "prioridade": "NORMAL", "prazo": "2026-12-10"},
+    {"id": 4, "equipamento": "Iluminação", "solicitante": "Portaria",
+     "operador": "Maria", "problema": "Lâmpada", "status": "ABERTA",
+     "prioridade": "BAIXA", "prazo": ""},
+]
+
+
+def _ids(lista):
+  return [o["id"] for o in lista]
+
+
+def test_filtro_status():
+  assert _ids(r.filtrar_ordens(ORDENS, status="abertas")) == [1, 2, 4]
+  assert _ids(r.filtrar_ordens(ORDENS, status="aberta")) == [1, 4]
+  assert _ids(r.filtrar_ordens(ORDENS, status="em_andamento")) == [2]
+  assert _ids(r.filtrar_ordens(ORDENS, status="concluida")) == [3]
+  assert _ids(r.filtrar_ordens(ORDENS, status="qualquer")) == [1, 2, 3, 4]
+
+
+def test_filtro_prioridade_tecnico_vencidas():
+  hoje = date(2026, 12, 23)
+  assert _ids(r.filtrar_ordens(ORDENS, prioridade="urgente")) == [1]
+  assert _ids(r.filtrar_ordens(ORDENS, operador="robson")) == [2, 3]
+  assert _ids(r.filtrar_ordens(ORDENS, operador=r.SEM_TECNICO)) == [1]
+  assert _ids(r.filtrar_ordens(
+      ORDENS, somente_vencidas=True, hoje=hoje)) == [1]
+  assert r.tecnicos_das_ordens(ORDENS) == ["Maria", "Robson"]
+
+
+def test_busca_texto_sem_acento():
+  assert _ids(r.filtrar_ordens(ORDENS, texto="bomba")) == [1]
+  assert _ids(r.filtrar_ordens(ORDENS, texto="gerencia")) == [2]
+  assert _ids(r.filtrar_ordens(ORDENS, texto="concluida")) == [3]
+  assert _ids(r.filtrar_ordens(
+      ORDENS, texto="portaria", status="abertas")) == [1, 4]
+
+
+import unittest
+
+
+class OsRegrasTest(unittest.TestCase):
+  def test_tudo(self):
+    test_prioridade()
+    test_prazo()
+    test_vencida()
+    test_senha()
+    test_filtro_status()
+    test_filtro_prioridade_tecnico_vencidas()
+    test_busca_texto_sem_acento()

@@ -40,6 +40,18 @@ CAMPOS_PREVENTIVA = (
 # Sem "senha" de propósito: senha não vai no backup.
 CAMPOS_USUARIO = ("usuario", "nome", "nivel", "foto_base64")
 CAMPOS_CONFIG = ("nome_empresa", "subtitulo", "contato", "logo_base64")
+# Histórico/comentários: a OS é identificada pela chave natural (sem o id,
+# que muda de aparelho), para o comentário voltar para o chamado certo.
+CAMPOS_HISTORICO = (
+    "tipo",
+    "autor",
+    "texto",
+    "data_hora",
+    "os_equipamento",
+    "os_solicitante",
+    "os_problema",
+    "os_data_abertura",
+)
 
 # Valores de fábrica da configuração: tratados como "vazio" na importação,
 # para o backup conseguir restaurar a identidade numa instalação nova.
@@ -91,7 +103,8 @@ def _filtrar(linha, campos):
   return resultado
 
 
-def montar_backup(ordens, preventivas, usuarios, configuracoes, gerado_em=""):
+def montar_backup(ordens, preventivas, usuarios, configuracoes,
+                  gerado_em="", historico=None):
   """Monta o dicionário do backup a partir das linhas do banco."""
   return {
       "formato": FORMATO,
@@ -108,6 +121,9 @@ def montar_backup(ordens, preventivas, usuarios, configuracoes, gerado_em=""):
       ],
       "usuarios": [_filtrar(u, CAMPOS_USUARIO) for u in (usuarios or [])],
       "configuracoes": _filtrar(configuracoes, CAMPOS_CONFIG),
+      "historico_os": [
+          _filtrar(h, CAMPOS_HISTORICO) for h in (historico or [])
+      ],
   }
 
 
@@ -180,6 +196,11 @@ def analisar_backup(texto):
           dados, "usuarios", CAMPOS_USUARIO, ("usuario", "nome")
       ),
       "configuracoes": _filtrar(config, CAMPOS_CONFIG),
+      # Backup antigo não tem a seção: entra como lista vazia.
+      "historico_os": _validar_secao(
+          dados, "historico_os", CAMPOS_HISTORICO,
+          ("tipo", "data_hora", "os_equipamento", "os_data_abertura"),
+      ),
   }
 
 
@@ -269,6 +290,48 @@ def planejar_importacao(backup, existentes):
         }
     )
 
+  def _chave_os_sem_status(item):
+    dados = _linha_para_dict(item)
+    return tuple(
+        str(dados.get(campo, "")).strip().lower()
+        for campo in (
+            "equipamento", "solicitante", "problema", "data_abertura",
+        )
+    )
+
+  def _chave_evento(item):
+    dados = _linha_para_dict(item)
+    return (
+        _chave_os_sem_status({
+            "equipamento": dados.get("os_equipamento", ""),
+            "solicitante": dados.get("os_solicitante", ""),
+            "problema": dados.get("os_problema", ""),
+            "data_abertura": dados.get("os_data_abertura", ""),
+        })
+        + tuple(
+            str(dados.get(campo, "")).strip().lower()
+            for campo in ("tipo", "autor", "texto", "data_hora")
+        )
+    )
+
+  os_disponiveis = {
+      _chave_os_sem_status(o)
+      for o in existentes.get("ordens_servico") or []
+  } | {_chave_os_sem_status(o) for o in novas_os}
+  eventos_existentes = {
+      _chave_evento(_filtrar(h, CAMPOS_HISTORICO))
+      for h in existentes.get("historico_os") or []
+  }
+  novo_historico = []
+  historico_ignorados = 0
+  for item in backup.get("historico_os") or []:
+    chave = _chave_evento(item)
+    if chave[0:4] not in os_disponiveis or chave in eventos_existentes:
+      historico_ignorados += 1
+      continue
+    eventos_existentes.add(chave)
+    novo_historico.append({c: item.get(c, "") for c in CAMPOS_HISTORICO})
+
   config_atual = _filtrar(existentes.get("configuracoes"), CAMPOS_CONFIG)
   config_backup = backup.get("configuracoes") or {}
   config_aplicar = {}
@@ -285,6 +348,7 @@ def planejar_importacao(backup, existentes):
       "preventivas": novas_prev,
       "usuarios": novos_usuarios,
       "configuracoes": config_aplicar,
+      "historico_os": novo_historico,
       "contagens": {
           "os_importadas": len(novas_os),
           "os_ignoradas": os_ignoradas,
@@ -293,5 +357,7 @@ def planejar_importacao(backup, existentes):
           "usuarios_importados": len(novos_usuarios),
           "usuarios_ignorados": usuarios_ignorados,
           "config_campos_aplicados": len(config_aplicar),
+          "historico_importados": len(novo_historico),
+          "historico_ignorados": historico_ignorados,
       },
   }

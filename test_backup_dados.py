@@ -124,3 +124,43 @@ class BackupDadosTest(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+def test_historico_no_backup():
+  import backup_dados as b
+
+  os_item = {
+      "id": 7, "equipamento": "Bomba", "solicitante": "Portaria",
+      "problema": "Vazamento", "data_abertura": "20/12/2026 08:00",
+      "status": "EM ANDAMENTO",
+  }
+  evento = {
+      "tipo": "COMENTARIO", "autor": "Robson", "texto": "Falta a peça",
+      "data_hora": "21/12/2026 09:30", "os_equipamento": "Bomba",
+      "os_solicitante": "Portaria", "os_problema": "Vazamento",
+      "os_data_abertura": "20/12/2026 08:00",
+  }
+  backup = b.montar_backup([os_item], [], [], {}, historico=[evento])
+  lido = b.analisar_backup(b.serializar_backup(backup))
+  assert len(lido["historico_os"]) == 1
+
+  # OS nova no destino: comentário entra junto.
+  plano = b.planejar_importacao(lido, {})
+  assert plano["contagens"]["historico_importados"] == 1
+
+  # Reimportar no mesmo lugar: duplicado ignorado.
+  plano2 = b.planejar_importacao(
+      lido, {"ordens_servico": [os_item], "historico_os": [evento]}
+  )
+  assert plano2["contagens"]["historico_importados"] == 0
+  assert plano2["contagens"]["historico_ignorados"] == 1
+
+  # Backup antigo sem a seção continua válido.
+  antigo = dict(backup)
+  antigo.pop("historico_os")
+  assert b.analisar_backup(b.serializar_backup(antigo))["historico_os"] == []
+
+
+class HistoricoBackupTest(unittest.TestCase):
+  def test_historico(self):
+    test_historico_no_backup()
