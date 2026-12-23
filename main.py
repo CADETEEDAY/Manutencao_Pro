@@ -35,12 +35,21 @@ class MainApp(App):
                 # Permissão negada/indisponível não pode impedir o app de abrir.
                 pass
 
-        # 2. Inicia o Flask em background
+        # 2. Inicia o Flask local em background. Ele continua subindo
+        # mesmo com servidor configurado: é o modo reserva e é por ele
+        # (Configurações) que o endereço do servidor é mudado.
         flask_thread = threading.Thread(target=run_flask)
         flask_thread.daemon = True
         flask_thread.start()
 
-        url = "http://127.0.0.1:5000"
+        # Destino: servidor HTTPS configurado ou, padrão/reserva, local.
+        # Endereço guardado inválido nunca impede o app de abrir.
+        try:
+            import servidor_config
+            url = servidor_config.url_destino()
+        except Exception:
+            url = "http://127.0.0.1:5000"
+        modo_local = url == "http://127.0.0.1:5000"
 
         # 3. Configura e exibe o WebView de imediato
         if platform == "android":
@@ -146,7 +155,7 @@ class MainApp(App):
 
                 # Thread de verificacao que nao congela a interface grafica.
                 # /ping não toca no banco nem na sessão: só diz que subiu.
-                def mostrar_erro(titulo, detalhe):
+                def mostrar_erro(titulo, detalhe, botoes=""):
                     pagina = (
                         "<!DOCTYPE html><html><head><meta name='viewport'"
                         " content='width=device-width, initial-scale=1.0'>"
@@ -156,6 +165,7 @@ class MainApp(App):
                         "<pre style='background:#fee2e2;padding:12px;"
                         "border-radius:8px;font-size:11px;overflow-x:auto;"
                         f"white-space:pre-wrap;'>{html.escape(detalhe)}</pre>"
+                        + botoes +
                         "<p>Feche e abra o aplicativo de novo. Se continuar,"
                         " mande uma foto desta tela.</p></body></html>"
                     )
@@ -168,8 +178,12 @@ class MainApp(App):
                     load_error_page()
 
                 def check_server_and_open():
-                    for _ in range(240):
-                        if FLASK_ERRO["traceback"]:
+                    # Local pode demorar na primeira subida; servidor
+                    # configurado ou responde logo ou mostramos a saída
+                    # para o modo local, sem ficar preso no carregamento.
+                    tentativas = 240 if modo_local else 60
+                    for _ in range(tentativas):
+                        if modo_local and FLASK_ERRO["traceback"]:
                             mostrar_erro(
                                 "O servidor interno não iniciou",
                                 FLASK_ERRO["traceback"],
@@ -177,7 +191,7 @@ class MainApp(App):
                             return
                         try:
                             urllib.request.urlopen(
-                                url + "/ping", timeout=0.5
+                                url + "/ping", timeout=2 if not modo_local else 0.5
                             )
 
                             @run_on_ui_thread
@@ -187,12 +201,34 @@ class MainApp(App):
                             return
                         except Exception:
                             time.sleep(0.25)
-                    mostrar_erro(
-                        "O aplicativo demorou demais para iniciar",
-                        "O servidor interno não respondeu em 3 minutos."
-                        " Pode ser banco de dados travado ou a porta 5000"
-                        " ocupada por outra instância.",
-                    )
+                    if modo_local:
+                        mostrar_erro(
+                            "O aplicativo demorou demais para iniciar",
+                            "O servidor interno não respondeu em 3 minutos."
+                            " Pode ser banco de dados travado ou a porta 5000"
+                            " ocupada por outra instância.",
+                        )
+                    else:
+                        botoes = (
+                            "<p><a href='" + html.escape(url, quote=True) + "'"
+                            " style='display:block;padding:14px;margin:10px 0;"
+                            "background:#00639b;color:#fff;text-align:center;"
+                            "border-radius:24px;text-decoration:none;"
+                            "font-weight:bold;'>Tentar o servidor de novo</a>"
+                            "<a href='http://127.0.0.1:5000/configuracoes'"
+                            " style='display:block;padding:14px;margin:10px 0;"
+                            "background:#e0edff;color:#004c78;text-align:center;"
+                            "border-radius:24px;text-decoration:none;"
+                            "font-weight:bold;'>Abrir em modo local e conferir"
+                            " o endereço</a></p>"
+                        )
+                        mostrar_erro(
+                            "Servidor não respondeu",
+                            "Não deu para conectar em " + url + ". Confira a"
+                            " internet e o endereço. Os dados do modo local"
+                            " continuam neste aparelho.",
+                            botoes=botoes,
+                        )
 
                 poll_thread = threading.Thread(target=check_server_and_open)
                 poll_thread.daemon = True
