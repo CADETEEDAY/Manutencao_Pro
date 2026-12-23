@@ -23,6 +23,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import backup_dados
 import os_regras
+import relatorio_mensal
+import servidor_config
 
 try:
   import weasyprint
@@ -710,6 +712,9 @@ BASE_HTML = """<!DOCTYPE html>
                 <a href="/preventivas" class="m3-header-icon-pill" title="Planos de Manutenção Preventiva">
                     <span class="material-symbols-rounded fs-5">event_repeat</span>
                 </a>
+                <a href="/relatorio-mensal" class="m3-header-icon-pill" title="Relatório mensal dos chamados">
+                    <span class="material-symbols-rounded fs-5">bar_chart</span>
+                </a>
                 <button type="button" id="btnSomNotif" onclick="alternarSom()" class="m3-header-icon-pill" title="Ativar/Desativar Som">
                     <span class="material-symbols-rounded fs-5" id="iconeSom">notifications_active</span>
                 </button>
@@ -1074,6 +1079,63 @@ function filtrarOrdens() {
     });
 }
 </script>
+"""
+
+RELATORIO_BODY = """
+<div class="row justify-content-center">
+    <div class="col-12 col-lg-10">
+        <div class="m3-card p-4 p-md-5 mb-4">
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-1">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="m3-icon-badge" style="background: var(--md-sys-color-secondary-container);"><span class="material-symbols-rounded fs-2 text-primary">bar_chart</span></div>
+                    <div><h4 class="fw-bold mb-0">Relatório Mensal</h4><span class="text-muted small">Resumo dos chamados do mês, sem valores</span></div>
+                </div>
+                <form method="GET" class="d-flex align-items-center gap-2">
+                    <a href="/relatorio-mensal?ano={{ r['anterior']['ano'] }}&mes={{ r['anterior']['mes'] }}" class="m3-btn-tonal py-1 px-2" title="Mês anterior"><span class="material-symbols-rounded fs-6">chevron_left</span></a>
+                    <input type="month" name="ano_mes" class="form-control m3-input py-1" value="{{ '%04d-%02d' % (r['ano'], r['mes']) }}" onchange="this.form.submit()">
+                    <a href="/relatorio-mensal?ano={{ r['proximo']['ano'] }}&mes={{ r['proximo']['mes'] }}" class="m3-btn-tonal py-1 px-2" title="Próximo mês"><span class="material-symbols-rounded fs-6">chevron_right</span></a>
+                </form>
+            </div>
+            <h5 class="fw-bold text-primary mb-3">{{ r['mes_nome'] }} de {{ r['ano'] }}</h5>
+            <div class="row g-3">
+                <div class="col-6 col-lg-3"><div class="m3-stat-box m3-stat-primary"><div class="m3-icon-badge"><span class="material-symbols-rounded fs-4">assignment</span></div><div><div class="small fw-semibold text-uppercase">Abertos no mês</div><div class="fs-4 fw-bold">{{ r['abertos'] }}</div></div></div></div>
+                <div class="col-6 col-lg-3"><div class="m3-stat-box m3-stat-success"><div class="m3-icon-badge"><span class="material-symbols-rounded fs-4">task_alt</span></div><div><div class="small fw-semibold text-uppercase">Concluídos no mês</div><div class="fs-4 fw-bold">{{ r['concluidos'] }}</div></div></div></div>
+                <div class="col-6 col-lg-3"><div class="m3-stat-box m3-stat-warning"><div class="m3-icon-badge"><span class="material-symbols-rounded fs-4">engineering</span></div><div><div class="small fw-semibold text-uppercase">Em andamento</div><div class="fs-4 fw-bold">{{ r['em_andamento'] }}</div><div class="small">+ {{ r['aguardando'] }} aguardando</div></div></div></div>
+                <div class="col-6 col-lg-3"><div class="m3-stat-box" style="background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container);"><div class="m3-icon-badge"><span class="material-symbols-rounded fs-4">warning</span></div><div><div class="small fw-semibold text-uppercase">Vencidos</div><div class="fs-4 fw-bold">{{ r['vencidos'] }}</div></div></div></div>
+            </div>
+            <p class="small text-muted mt-3 mb-0">Abertos, em andamento, aguardando e vencidos contam os chamados abertos neste mês; concluídos contam pela data de conclusão neste mês.</p>
+        </div>
+
+        <div class="row g-3">
+            <div class="col-12 col-md-5">
+                <div class="m3-card overflow-hidden">
+                    <div class="p-3 bg-light border-bottom"><h6 class="fw-bold mb-0"><span class="material-symbols-rounded fs-5 align-middle">flag</span> Por prioridade (abertos no mês)</h6></div>
+                    <table class="table align-middle mb-0"><tbody>
+                    {% for item in r['por_prioridade'] %}
+                        <tr><td class="ps-4 fw-semibold">{{ item['prioridade'] }}</td><td class="text-end pe-4 fw-bold">{{ item['total'] }}</td></tr>
+                    {% endfor %}
+                    </tbody></table>
+                </div>
+            </div>
+            <div class="col-12 col-md-7">
+                <div class="m3-card overflow-hidden">
+                    <div class="p-3 bg-light border-bottom"><h6 class="fw-bold mb-0"><span class="material-symbols-rounded fs-5 align-middle">engineering</span> Por técnico</h6></div>
+                    <table class="table align-middle mb-0">
+                        <thead><tr class="small text-uppercase fw-bold text-secondary"><th class="ps-4">Técnico</th><th class="text-center">Concluídos no mês</th><th class="text-center pe-4">Em andamento</th></tr></thead>
+                        <tbody>
+                        {% for t in r['por_tecnico'] %}
+                            <tr><td class="ps-4 fw-semibold">{{ t['tecnico'] }}</td><td class="text-center fw-bold">{{ t['concluidos'] }}</td><td class="text-center pe-4">{{ t['em_andamento'] }}</td></tr>
+                        {% else %}
+                            <tr><td colspan="3" class="text-center py-4 text-muted">Nenhum técnico com chamado concluído ou em andamento neste mês.</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="mt-4"><a href="/" class="m3-btn-tonal">Voltar</a></div>
+    </div>
+</div>
 """
 
 NOVA_BODY = """
@@ -1542,6 +1604,23 @@ CONFIGURACOES_BODY = """
 
         <div class="m3-card p-4 p-md-5 mb-4">
             <div class="d-flex align-items-center gap-3 mb-3">
+                <div class="m3-icon-badge" style="background: var(--md-sys-color-secondary-container);"><span class="material-symbols-rounded fs-2 text-primary">dns</span></div>
+                <div><h4 class="fw-bold mb-0">Servidor do Aplicativo</h4><span class="text-muted small">Neste aparelho: modo local ou servidor da empresa</span></div>
+            </div>
+            {% if servidor_msg %}<div class="alert alert-{{ servidor_msg_tipo }} py-2 px-3 small">{{ servidor_msg }}</div>{% endif %}
+            <p class="small text-muted">Vazio = <b>modo local</b> (dados só neste aparelho, como hoje). Preenchendo um endereço <b>https://</b>, o aplicativo passa a abrir o servidor da empresa na próxima vez que for aberto, e todos veem os mesmos chamados. Para voltar ao local, apague o endereço e salve. Só o administrador muda, e só pelo modo local.</p>
+            <form method="POST" action="/configuracoes/servidor">
+                <label class="form-label small fw-bold text-uppercase text-secondary">Endereço do servidor (https):</label>
+                <input type="text" name="url_servidor" class="form-control m3-input mb-2" value="{{ url_servidor }}" placeholder="https://manutencao.suaempresa.com.br">
+                <button type="submit" class="m3-btn-filled w-100" onclick="return confirm('Salvar o endereço do servidor neste aparelho? Vale na próxima abertura do aplicativo.');">
+                    <span class="material-symbols-rounded fs-5 align-middle">save</span>
+                    <span class="align-middle">Salvar servidor</span>
+                </button>
+            </form>
+        </div>
+
+        <div class="m3-card p-4 p-md-5 mb-4">
+            <div class="d-flex align-items-center gap-3 mb-3">
                 <div class="m3-icon-badge" style="background: var(--md-sys-color-secondary-container);"><span class="material-symbols-rounded fs-2 text-primary">backup</span></div>
                 <div><h4 class="fw-bold mb-0">Backup dos Dados</h4><span class="text-muted small">Ordens de serviço, preventivas, usuários e configurações da empresa</span></div>
             </div>
@@ -1983,6 +2062,9 @@ if (window.location.search.indexOf('print=1') !== -1) {
 </html>
 """
 
+RELATORIO_HTML = BASE_HTML.replace(
+    "<!-- CORPO_DA_PAGINA -->", RELATORIO_BODY
+).replace("<!-- BOTAO_FAB_AQUI -->", "")
 INDEX_HTML = BASE_HTML.replace("<!-- CORPO_DA_PAGINA -->", INDEX_BODY).replace(
     "<!-- BOTAO_FAB_AQUI -->", FAB_HTML
 )
@@ -2102,6 +2184,24 @@ def index():
       hoje_iso=datetime.now().strftime("%Y-%m-%d"),
       total_preventivas=total_prev,
   )
+
+
+@app.route("/relatorio-mensal")
+def relatorio_mensal_pagina():
+  cfg = obter_configuracoes()
+  ano_mes = request.args.get("ano_mes", "")
+  if "-" in ano_mes:
+    ano_txt, _, mes_txt = ano_mes.partition("-")
+  else:
+    ano_txt, mes_txt = request.args.get("ano"), request.args.get("mes")
+  ano, mes = relatorio_mensal.mes_valido(ano_txt, mes_txt)
+  with get_db() as db:
+    ordens = db.execute(
+        "SELECT data_abertura, data_finalizacao, status, prioridade,"
+        " prazo, operador FROM ordens_servico"
+    ).fetchall()
+  resumo = relatorio_mensal.resumo_mensal(ordens, ano, mes)
+  return render_template_string(RELATORIO_HTML, cfg=cfg, r=resumo)
 
 
 @app.route("/nova-os", methods=["GET", "POST"])
@@ -2598,7 +2698,51 @@ def configuracoes():
           (nome_empresa, subtitulo, contato, logo_base64),
       )
     return redirect(url_for("index"))
-  return render_template_string(CONFIGURACOES_HTML, cfg=cfg)
+  return render_template_string(
+      CONFIGURACOES_HTML,
+      cfg=cfg,
+      url_servidor=servidor_config.ler_url_servidor(),
+      servidor_msg=request.args.get("servidor_msg", ""),
+      servidor_msg_tipo=request.args.get("servidor_msg_tipo", "success"),
+  )
+
+
+@app.route("/configuracoes/servidor", methods=["POST"])
+def configuracoes_servidor():
+  # Só faz sentido no modo local (aparelho): num servidor hospedado, esta
+  # tela é do servidor e não pode mudar o destino dos aparelhos.
+  host = (request.host or "").split(":")[0].strip("[]").lower()
+  if host not in ("127.0.0.1", "localhost"):
+    return redirect(url_for(
+        "configuracoes",
+        servidor_msg="Para mudar o servidor do aparelho, abra o aplicativo "
+        "em modo local neste aparelho e use esta tela por lá.",
+        servidor_msg_tipo="warning",
+    ))
+  if not _eh_admin_sessao():
+    return redirect(url_for(
+        "configuracoes",
+        servidor_msg="Só o administrador pode mudar o servidor.",
+        servidor_msg_tipo="danger",
+    ))
+  try:
+    url = servidor_config.gravar_url_servidor(
+        request.form.get("url_servidor", "")
+    )
+  except (ValueError, OSError) as erro:
+    return redirect(url_for(
+        "configuracoes", servidor_msg=str(erro),
+        servidor_msg_tipo="danger",
+    ))
+  mensagem = (
+      f"Servidor salvo: {url}. Feche e abra o aplicativo para conectar."
+      if url else
+      "Modo local salvo. Feche e abra o aplicativo para usar os dados "
+      "deste aparelho."
+  )
+  return redirect(url_for(
+      "configuracoes", servidor_msg=mensagem, servidor_msg_tipo="success"
+  ))
 
 
 def _eh_admin_sessao():
