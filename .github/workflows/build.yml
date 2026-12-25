@@ -26,6 +26,38 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Validar assinatura fixa (secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for nome in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!nome:-}" ]; then
+              echo "::error::Secret $nome ausente ou vazio. Cadastre em Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+          done
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/manutencao-pro.jks" 2>/dev/null; then
+            echo "::error::KEYSTORE_BASE64 nao e um base64 valido da keystore."
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/manutencao-pro.jks" ]; then
+            echo "::error::KEYSTORE_BASE64 decodificou para arquivo vazio."
+            exit 1
+          fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/manutencao-pro.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error::Nao abriu a keystore: confira KEYSTORE_PASSWORD e KEY_ALIAS (esperado: manutencaopro)."
+            exit 1
+          fi
+          if ! keytool -certreq -keystore "$RUNNER_TEMP/manutencao-pro.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" -keypass "$KEY_PASSWORD" > /dev/null 2>&1; then
+            echo "::error::KEY_PASSWORD nao confere com a senha da chave do alias cadastrado."
+            exit 1
+          fi
+          echo "Assinatura fixa OK: keystore, alias e senhas conferem."
+
       - name: Instalar dependencias do sistema
         run: |
           sudo apt-get update
@@ -69,20 +101,23 @@ jobs:
           print("Buildozer corrigido: build-tools pre-release ignoradas")
           PY
 
-      - name: Compilar APK com Buildozer
+      - name: Compilar APK release assinado com Buildozer
+        env:
+          P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          P4A_RELEASE_KEYALIAS: ${{ secrets.KEY_ALIAS }}
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # Limpeza de variaveis do NDK que conflitam no runner
+          set -euo pipefail
           unset ANDROID_NDK
           unset ANDROID_NDK_HOME
           unset ANDROID_NDK_ROOT
           unset ANDROID_NDK_LATEST_HOME
           export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx2048m -Dorg.gradle.daemon=false"
-
-          # Cria uma assinatura digital fixa para que as atualizacoes instalem por cima
-          mkdir -p ~/.android
-          keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug,O=Android,C=US"
-
-          buildozer -v android debug
+          export P4A_RELEASE_KEYSTORE="$RUNNER_TEMP/manutencao-pro.jks"
+          sed -i "s/^version = .*/version = 1.0.${{ github.run_number }}/" buildozer.spec
+          grep "^version = " buildozer.spec
+          buildozer -v android release
+          ls -lh bin/*.apk
 
       - name: Disponibilizar APK para descarregar
         uses: actions/upload-artifact@v4
@@ -94,6 +129,6 @@ jobs:
       - name: Publicar Release com APK direto
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1-build-${{ github.run_number }}
+          tag_name: v1.0.${{ github.run_number }}
           name: Manutencao Pro Build ${{ github.run_number }}
           files: bin/*.apk
