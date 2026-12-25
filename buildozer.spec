@@ -47,6 +47,10 @@ android.ndk = 25b
 # (list) Arquitetura suportada (64 bits moderna)
 android.archs = arm64-v8a
 
+# (str) Formato do release: apk instalavel direto (padrao do Buildozer e aab,
+# que nao instala no aparelho e quebrava a publicacao do APK na release)
+android.release_artifact = apk
+
 # (bool) Manter tela ligada
 android.wakelock = False
 
