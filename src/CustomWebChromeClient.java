@@ -18,6 +18,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import org.kivy.android.PythonActivity;
 
+import java.io.InputStream;
 import java.util.List;
 
 public class CustomWebChromeClient extends WebChromeClient {
@@ -31,6 +32,23 @@ public class CustomWebChromeClient extends WebChromeClient {
 
     public CustomWebChromeClient(Activity activity) {
         this.activity = activity;
+        // Se o Android recriou a activity enquanto a câmera estava
+        // aberta, a Uri pendente se perdeu da memória e a foto ficou
+        // presa em IS_PENDING. Publica a órfã: ela aparece na galeria
+        // e dá para anexar pelo botão Galeria, em vez de sumir.
+        try {
+            String orfa = activity.getSharedPreferences("camera_pendente", Activity.MODE_PRIVATE)
+                    .getString("uri", null);
+            if (orfa != null) {
+                Uri uriOrfa = Uri.parse(orfa);
+                publicarFoto(uriOrfa);
+                if (!fotoGravada(uriOrfa)) {
+                    activity.getContentResolver().delete(uriOrfa, null, null);
+                }
+                salvarUriPendente(null);
+            }
+        } catch (Exception ignored) {
+        }
         if (activity instanceof PythonActivity) {
             ((PythonActivity) activity).registerActivityResultListener(new PythonActivity.ActivityResultListener() {
                 @Override
@@ -44,23 +62,31 @@ public class CustomWebChromeClient extends WebChromeClient {
                     if (pendingCameraUri != null) {
                         // Câmera: o resultado costuma vir sem data; a foto
                         // está na Uri que passamos em EXTRA_OUTPUT.
-                        if (resultCode == Activity.RESULT_OK && fotoGravada(pendingCameraUri)) {
-                            publicarFoto(pendingCameraUri);
-                            results = new Uri[]{pendingCameraUri};
-                        } else {
-                            limparFotoPendente();
-                        }
+                        // Publica ANTES de conferir: com IS_PENDING=1 a
+                        // coluna SIZE pode vir 0/nula mesmo com a foto
+                        // gravada, e a checagem antiga apagava a foto e
+                        // devolvia null ao WebView (build-194: câmera
+                        // abria, mas nada aparecia no chamado).
+                        // Também não exige RESULT_OK: algumas câmeras
+                        // (Xiaomi/Poco) voltam RESULT_CANCELED mesmo
+                        // tendo gravado; quem decide são os bytes.
+                        Uri cameraUri = pendingCameraUri;
                         pendingCameraUri = null;
-                    } else if (resultCode == Activity.RESULT_OK && data != null) {
-                        if (data.getData() != null) {
-                            results = new Uri[]{data.getData()};
-                        } else if (data.getClipData() != null) {
-                            int count = data.getClipData().getItemCount();
-                            results = new Uri[count];
-                            for (int i = 0; i < count; i++) {
-                                results[i] = data.getClipData().getItemAt(i).getUri();
+                        salvarUriPendente(null);
+                        publicarFoto(cameraUri);
+                        if (fotoGravada(cameraUri)) {
+                            results = new Uri[]{cameraUri};
+                        } else {
+                            try {
+                                activity.getContentResolver().delete(cameraUri, null, null);
+                            } catch (Exception ignored) {
                             }
+                            // Câmera que ignorou o EXTRA_OUTPUT e salvou
+                            // por conta própria devolve a Uri no data.
+                            results = resultadosDoIntent(data);
                         }
+                    } else if (resultCode == Activity.RESULT_OK) {
+                        results = resultadosDoIntent(data);
                     }
                     filePathCallback.onReceiveValue(results);
                     filePathCallback = null;
@@ -113,6 +139,7 @@ public class CustomWebChromeClient extends WebChromeClient {
             return false;
         }
         pendingCameraUri = uri;
+        salvarUriPendente(uri);
         intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -153,7 +180,37 @@ public class CustomWebChromeClient extends WebChromeClient {
         }
     }
 
+    private Uri[] resultadosDoIntent(Intent data) {
+        if (data == null) return null;
+        if (data.getData() != null) {
+            return new Uri[]{data.getData()};
+        }
+        if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+            int count = data.getClipData().getItemCount();
+            Uri[] results = new Uri[count];
+            for (int i = 0; i < count; i++) {
+                results[i] = data.getClipData().getItemAt(i).getUri();
+            }
+            return results;
+        }
+        return null;
+    }
+
     private boolean fotoGravada(Uri uri) {
+        // Bytes de verdade, não a coluna SIZE: ela pode estar 0/nula
+        // até o MediaStore atualizar, mesmo com a foto já gravada.
+        InputStream in = null;
+        try {
+            in = activity.getContentResolver().openInputStream(uri);
+            if (in != null && in.read() != -1) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Exception ignored) { }
+            }
+        }
         Cursor cursor = null;
         try {
             cursor = activity.getContentResolver()
@@ -177,7 +234,18 @@ public class CustomWebChromeClient extends WebChromeClient {
         }
     }
 
+    private void salvarUriPendente(Uri uri) {
+        try {
+            activity.getSharedPreferences("camera_pendente", Activity.MODE_PRIVATE)
+                    .edit()
+                    .putString("uri", uri == null ? null : uri.toString())
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
     private void limparFotoPendente() {
+        salvarUriPendente(null);
         if (pendingCameraUri == null) return;
         try {
             activity.getContentResolver().delete(pendingCameraUri, null, null);
