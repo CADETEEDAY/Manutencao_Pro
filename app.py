@@ -1461,8 +1461,10 @@ function processarFoto(input) {
                 if (btnRemover) { btnRemover.style.display = 'block'; }
                 document.getElementById('foto_problema').value = b64;
             };
+            img.onerror = function() { alert('Não deu para ler a foto. Tente de novo ou escolha pela Galeria.'); };
             img.src = e.target.result;
         };
+        reader.onerror = function() { alert('Não deu para ler a foto. Tente de novo ou escolha pela Galeria.'); };
         reader.readAsDataURL(file);
     }
 }
@@ -1755,8 +1757,10 @@ FINALIZAR_BODY = """
                   const prev=document.getElementById('previewConcluido');
                   prev.src=b64;prev.style.display='block';
                 };
+                img.onerror=function(){alert('Não deu para ler a foto. Tente de novo ou escolha pela Galeria.');};
                 img.src=e.target.result;
               };
+              reader.onerror=function(){alert('Não deu para ler a foto. Tente de novo ou escolha pela Galeria.');};
               reader.readAsDataURL(input.files[0]);
             }
             </script>

@@ -24,6 +24,20 @@ class TestFluxoCamera(unittest.TestCase):
     def test_java_sem_capture_mantem_seletor(self):
         self.assertIn("fileChooserParams.createIntent()", JAVA)
 
+    def test_camera_publica_antes_de_conferir_e_le_bytes(self):
+        # Regressão build-194: câmera abria, mas a foto não aparecia.
+        # A checagem antiga olhava a coluna SIZE com IS_PENDING=1
+        # (pode vir 0/nula com a foto gravada), apagava a foto e
+        # devolvia null. Agora publica antes e lê os bytes.
+        self.assertIn("publicarFoto(cameraUri);", JAVA)
+        self.assertLess(
+            JAVA.index("publicarFoto(cameraUri);"),
+            JAVA.index("fotoGravada(cameraUri)"),
+        )
+        self.assertIn("openInputStream(uri)", JAVA)
+        # Câmera que ignora EXTRA_OUTPUT devolve a Uri no data.
+        self.assertIn("resultadosDoIntent(data)", JAVA)
+
     def test_inputs_tirar_foto_tem_capture_e_galeria_nao(self):
         inputs = re.findall(r'<input type="file" accept="image/\*"([^>]*)>', APP)
         self.assertTrue(inputs)
