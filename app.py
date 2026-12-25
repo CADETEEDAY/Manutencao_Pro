@@ -1722,10 +1722,16 @@ FINALIZAR_BODY = """
                 <div class="mb-4 p-3 bg-light rounded-4 border">
                     <label class="form-label small fw-bold text-uppercase text-secondary d-block">FOTO DO SERVIÇO CONCLUÍDO (opcional):</label>
                     <img id="previewConcluido" style="width:100%;max-height:220px;object-fit:contain;display:none;border-radius:12px;">
-                    <label class="m3-btn-tonal w-100 py-2 text-center mt-2" style="cursor:pointer;">
-                        <span class="material-symbols-rounded fs-5 align-middle">photo_camera</span> Tirar / escolher foto
-                        <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="processarFotoConcluido(this)">
-                    </label>
+                    <div class="d-flex gap-2 mt-2">
+                        <label class="m3-btn-tonal flex-fill py-2 text-center" style="cursor:pointer;">
+                            <span class="material-symbols-rounded fs-5 align-middle">photo_camera</span> Tirar Foto
+                            <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="processarFotoConcluido(this)">
+                        </label>
+                        <label class="m3-btn-tonal flex-fill py-2 text-center" style="cursor:pointer;">
+                            <span class="material-symbols-rounded fs-5 align-middle">photo_library</span> Galeria
+                            <input type="file" accept="image/*" style="display:none;" onchange="processarFotoConcluido(this)">
+                        </label>
+                    </div>
                 </div>
                 <div class="d-flex justify-content-between align-items-center pt-2">
                     <a href="/" class="m3-btn-tonal">Voltar</a>
