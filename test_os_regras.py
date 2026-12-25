@@ -83,6 +83,60 @@ def test_busca_texto_sem_acento():
       ORDENS, texto="portaria", status="abertas")) == [1, 4]
 
 
+def test_fotos_antes_depois():
+  duas = r.fotos_antes_depois({
+      "foto_problema": "antes.jpg", "foto_concluido": "depois.jpg",
+      "status": "CONCLUÍDA"})
+  assert duas["mostrar"] and duas["lado_a_lado"]
+  assert duas["antes"] == "antes.jpg" and duas["depois"] == "depois.jpg"
+
+  so_antes_aberta = r.fotos_antes_depois({
+      "foto_problema": "antes.jpg", "foto_concluido": "",
+      "status": "ABERTA"})
+  assert so_antes_aberta["mostrar"] and not so_antes_aberta["lado_a_lado"]
+
+  so_antes_concluida = r.fotos_antes_depois({
+      "foto_problema": "antes.jpg", "status": "CONCLUÍDA"})
+  assert so_antes_concluida["lado_a_lado"]
+  assert not so_antes_concluida["tem_depois"]
+
+  nenhuma = r.fotos_antes_depois({"status": "CONCLUÍDA"})
+  assert not nenhuma["mostrar"] and not nenhuma["lado_a_lado"]
+
+
+PREVENTIVAS = [
+    {"id": 1, "equipamento": "Bomba", "proxima_data": "2026-12-24",
+     "ativo": 1},
+    {"id": 2, "equipamento": "Gerador", "proxima_data": "2026-12-25",
+     "ativo": 1},
+    {"id": 3, "equipamento": "Ar-condicionado",
+     "proxima_data": "2026-12-26", "ativo": 1},
+    {"id": 4, "equipamento": "Elevador", "proxima_data": "2027-01-01",
+     "ativo": 1},
+    {"id": 5, "equipamento": "Portão", "proxima_data": "2027-01-02",
+     "ativo": 1},
+    {"id": 6, "equipamento": "Inativa", "proxima_data": "2026-12-25",
+     "ativo": 0},
+    {"id": 7, "equipamento": "Sem data", "proxima_data": "", "ativo": 1},
+]
+
+
+def test_preventivas_vencendo():
+  hoje = date(2026, 12, 25)
+  aviso = r.preventivas_vencendo(PREVENTIVAS, hoje=hoje)
+  # Atrasada, hoje, amanhã e em 7 dias entram; em 8 dias, inativa e
+  # sem data ficam de fora. Ordem: a mais urgente primeiro.
+  assert [p["id"] for p in aviso] == [1, 2, 3, 4]
+  assert aviso[0]["situacao"] == "atrasada"
+  assert aviso[0]["rotulo"] == "Atrasada há 1 dia"
+  assert aviso[1]["rotulo"] == "Vence hoje"
+  assert aviso[2]["rotulo"] == "Vence amanhã"
+  assert aviso[3]["rotulo"] == "Vence em 7 dias"
+  assert aviso[3]["data_formatada"] == "01/01/2027"
+  assert r.preventivas_vencendo([], hoje=hoje) == []
+  assert r.preventivas_vencendo(None, hoje=hoje) == []
+
+
 import unittest
 
 
@@ -95,3 +149,5 @@ class OsRegrasTest(unittest.TestCase):
     test_filtro_status()
     test_filtro_prioridade_tecnico_vencidas()
     test_busca_texto_sem_acento()
+    test_fotos_antes_depois()
+    test_preventivas_vencendo()
