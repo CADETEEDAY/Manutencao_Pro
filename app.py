@@ -987,6 +987,29 @@ INDEX_BODY = """
     </div>
 </div>
 
+{% if preventivas_vencendo %}
+<div class="alert alert-warning rounded-4 mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <b><span class="material-symbols-rounded align-middle">event_repeat</span>
+        {{ preventivas_vencendo|length }} preventiva(s) vencendo nos próximos 7 dias</b>
+        <a href="/preventivas" class="m3-btn-tonal py-1 px-3">Ver preventivas</a>
+    </div>
+    <ul class="mb-0 mt-2 ps-3">
+        {% for p in preventivas_vencendo[:5] %}
+        <li>
+            <b>{{ p['equipamento'] }}</b>
+            {% if p['solicitante'] %}<span class="text-muted">({{ p['solicitante'] }})</span>{% endif %}
+            — {{ p['data_formatada'] }}
+            <span class="badge {% if p['situacao'] == 'atrasada' %}bg-danger{% elif p['situacao'] == 'hoje' %}bg-warning text-dark{% else %}bg-secondary{% endif %} rounded-pill">{{ p['rotulo'] }}</span>
+        </li>
+        {% endfor %}
+        {% if preventivas_vencendo|length > 5 %}
+        <li class="text-muted">e mais {{ preventivas_vencendo|length - 5 }}…</li>
+        {% endif %}
+    </ul>
+</div>
+{% endif %}
+
 <div class="m3-card p-3 mb-4">
     <form method="GET" action="/" id="formFiltros">
         <div class="row align-items-center g-3">
@@ -1174,8 +1197,42 @@ HISTORICO_BODY = """
                 <div class="col-12"><b>Problema:</b> {{ os['problema'] }}</div>
                 {% if os['prazo'] %}<div class="col-6 col-md-3"><b>Prazo:</b> {{ os['prazo'][8:10] }}/{{ os['prazo'][5:7] }}/{{ os['prazo'][:4] }}</div>{% endif %}
             </div>
-            {% if os['foto_problema'] %}
-            <div class="mt-3"><img src="{{ os['foto_problema'] }}" style="max-width: 100%; max-height: 260px; object-fit: contain; border-radius: 12px; border: 1px solid #cbd5e1;" alt="Foto do defeito"></div>
+            {% set fotos = fotos_antes_depois %}
+            {% if fotos['mostrar'] %}
+            <div class="mt-3">
+                <div class="small fw-bold text-uppercase text-secondary mb-2">
+                    <span class="material-symbols-rounded align-middle fs-6">photo_library</span>
+                    {% if fotos['lado_a_lado'] %}Antes e depois{% else %}Foto do defeito{% endif %}
+                </div>
+                <div class="row g-3">
+                    <div class="{% if fotos['lado_a_lado'] %}col-6{% else %}col-12{% endif %}">
+                        <div class="small fw-semibold mb-1">Antes — defeito</div>
+                        {% if fotos['tem_antes'] %}
+                        <a href="{{ fotos['antes'] }}" target="_blank" title="Ampliar foto do defeito">
+                            <img src="{{ fotos['antes'] }}" style="width: 100%; height: 220px; object-fit: cover; border-radius: 12px; border: 1px solid #cbd5e1;" alt="Foto do defeito (antes)">
+                        </a>
+                        {% else %}
+                        <div class="d-flex align-items-center justify-content-center text-muted" style="height: 220px; background: #f1f5f9; border-radius: 12px; border: 1px dashed #cbd5e1;">
+                            <span class="material-symbols-rounded me-1">image_not_supported</span> Sem foto
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% if fotos['lado_a_lado'] %}
+                    <div class="col-6">
+                        <div class="small fw-semibold mb-1">Depois — serviço concluído</div>
+                        {% if fotos['tem_depois'] %}
+                        <a href="{{ fotos['depois'] }}" target="_blank" title="Ampliar foto do serviço concluído">
+                            <img src="{{ fotos['depois'] }}" style="width: 100%; height: 220px; object-fit: cover; border-radius: 12px; border: 1px solid #cbd5e1;" alt="Foto do serviço concluído (depois)">
+                        </a>
+                        {% else %}
+                        <div class="d-flex align-items-center justify-content-center text-muted" style="height: 220px; background: #f1f5f9; border-radius: 12px; border: 1px dashed #cbd5e1;">
+                            <span class="material-symbols-rounded me-1">image_not_supported</span> Sem foto
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
             {% endif %}
             <div class="d-flex flex-wrap gap-2 mt-3">
                 {% if os['status'] in ['ABERTA', 'EM ANDAMENTO'] %}
@@ -2173,18 +2230,41 @@ if (window.location.search.indexOf('print=1') !== -1) {
                 <div class="box-title">Defeito Reclamado / Requisição:</div>
                 <div class="box-content">{{ os['problema'] }}</div>
             </td>
-            {% if os['foto_problema'] %}
-            <td style="width: 75px; text-align: right; vertical-align: top;">
-                <img src="{{ os['foto_problema'] }}" style="width: 65px; height: 50px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1;">
-            </td>
-            {% endif %}
+
         </tr>
     </table>
   </div>
 
-  <div class="box-section"><div class="box-title">Serviço Técnico Realizado:</div><div class="box-content">{{ os['servico_executado'] or 'Em andamento' }}</div>
-  {% if os['foto_concluido'] %}<div style="margin-top:6px;"><div class="box-title">Foto do Serviço Concluído:</div><img src="{{ os['foto_concluido'] }}" style="max-width:180px;max-height:140px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;"></div>{% endif %}
+  <div class="box-section"><div class="box-title">Serviço Técnico Realizado:</div><div class="box-content">{{ os['servico_executado'] or 'Em andamento' }}</div></div>
+
+  {% set fotos = fotos_antes_depois %}
+  {% if fotos['mostrar'] %}
+  <div class="box-section">
+    <div class="box-title">{% if fotos['lado_a_lado'] %}Antes e Depois:{% else %}Foto do Defeito:{% endif %}</div>
+    <table style="width: 100%; border-collapse: separate; border-spacing: 6px 0;">
+      <tr>
+        <td style="width: {% if fotos['lado_a_lado'] %}50%{% else %}100%{% endif %}; vertical-align: top; text-align: center;">
+          <div style="font-size: 7pt; font-weight: 700; color: #475569; margin-bottom: 2px;">ANTES — DEFEITO</div>
+          {% if fotos['tem_antes'] %}
+          <img src="{{ fotos['antes'] }}" style="width: 100%; height: 62px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1;">
+          {% else %}
+          <div style="height: 62px; line-height: 62px; color: #94a3b8; border: 1px dashed #cbd5e1; border-radius: 4px;">Sem foto</div>
+          {% endif %}
+        </td>
+        {% if fotos['lado_a_lado'] %}
+        <td style="width: 50%; vertical-align: top; text-align: center;">
+          <div style="font-size: 7pt; font-weight: 700; color: #475569; margin-bottom: 2px;">DEPOIS — SERVIÇO CONCLUÍDO</div>
+          {% if fotos['tem_depois'] %}
+          <img src="{{ fotos['depois'] }}" style="width: 100%; height: 62px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1;">
+          {% else %}
+          <div style="height: 62px; line-height: 62px; color: #94a3b8; border: 1px dashed #cbd5e1; border-radius: 4px;">Sem foto</div>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+    </table>
   </div>
+  {% endif %}
   <div class="box-section"><div class="box-title">Peças & Materiais Utilizados:</div><div class="box-content">{{ os['pecas'] or 'Nenhum material/peça extra cadastrado' }}</div></div>
 
   <table class="signatures">
@@ -2314,9 +2394,14 @@ def index():
             o["prazo"] if "prazo" in o.keys() else "", o["status"]
         )
     )
-    total_prev = db.execute(
-        "SELECT COUNT(*) FROM preventivas WHERE ativo = 1"
-    ).fetchone()[0]
+    preventivas_ativas = db.execute(
+        "SELECT * FROM preventivas WHERE ativo = 1"
+        " ORDER BY proxima_data ASC"
+    ).fetchall()
+    total_prev = len(preventivas_ativas)
+  preventivas_vencendo = os_regras.preventivas_vencendo(
+      preventivas_ativas
+  )
 
   filtro_texto = request.args.get("q", "").strip()
   filtro_status = os_regras.normalizar_filtro_status(
@@ -2354,6 +2439,7 @@ def index():
       os_vencidas=os_vencidas,
       hoje_iso=datetime.now().strftime("%Y-%m-%d"),
       total_preventivas=total_prev,
+      preventivas_vencendo=preventivas_vencendo,
   )
 
 
@@ -2475,7 +2561,10 @@ def recibo(os_id):
     ).fetchone()
   if not os_item:
     return "Ordem de Serviço não encontrada", 404
-  return render_template_string(RECIBO_A4_HTML, cfg=cfg, os=os_item)
+  return render_template_string(
+      RECIBO_A4_HTML, cfg=cfg, os=os_item,
+      fotos_antes_depois=os_regras.fotos_antes_depois(os_item),
+  )
 
 
 @app.route("/recibo/<int:os_id>/pdf")
@@ -2515,6 +2604,7 @@ def os_historico(os_id):
       cfg=cfg,
       os=os_item,
       linha_do_tempo=historico_os.montar_linha_do_tempo(os_item, eventos),
+      fotos_antes_depois=os_regras.fotos_antes_depois(os_item),
       erro_comentario=request.args.get("erro"),
   )
 

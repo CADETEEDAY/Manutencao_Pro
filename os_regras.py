@@ -43,6 +43,85 @@ def os_vencida(prazo, status, hoje=None):
   return datetime.strptime(prazo, "%Y-%m-%d").date() < hoje
 
 
+def fotos_antes_depois(ordem):
+  """Fotos do defeito (antes) e do serviço concluído (depois) de uma OS.
+
+  ``mostrar`` indica se vale exibir o bloco antes/depois: só quando há
+  alguma foto. ``lado_a_lado`` é verdade quando as duas fotos existem ou
+  a OS já foi concluída (aí o lado que falta mostra "sem foto").
+  """
+  o = _dict(ordem)
+  antes = str(o.get("foto_problema") or "").strip()
+  depois = str(o.get("foto_concluido") or "").strip()
+  concluida = str(o.get("status") or "").strip().upper() == "CONCLUÍDA"
+  return {
+      "antes": antes,
+      "depois": depois,
+      "tem_antes": bool(antes),
+      "tem_depois": bool(depois),
+      "mostrar": bool(antes or depois),
+      "lado_a_lado": bool((antes and depois) or (concluida and (antes or depois))),
+  }
+
+
+# Janela do aviso de preventiva na tela inicial, em dias.
+DIAS_AVISO_PREVENTIVA = 7
+
+
+def preventivas_vencendo(preventivas, hoje=None, dias=DIAS_AVISO_PREVENTIVA):
+  """Preventivas ativas vencidas ou vencendo dentro da janela de aviso.
+
+  Devolve lista ordenada pela data mais próxima, cada item com
+  ``dias_restantes`` (negativo = atrasada), ``situacao``
+  (atrasada/hoje/proxima), ``rotulo`` pronto para a tela e
+  ``data_formatada``. Data inválida ou rotina inativa ficam de fora.
+  """
+  hoje = hoje or date.today()
+  try:
+    janela = max(0, int(dias))
+  except (TypeError, ValueError):
+    janela = DIAS_AVISO_PREVENTIVA
+  resultado = []
+  for linha in preventivas or []:
+    p = _dict(linha)
+    if p.get("ativo") in (0, False, "0"):
+      continue
+    data_txt = normalizar_prazo(p.get("proxima_data"))
+    if not data_txt:
+      continue
+    data = datetime.strptime(data_txt, "%Y-%m-%d").date()
+    restantes = (data - hoje).days
+    if restantes > janela:
+      continue
+    if restantes < 0:
+      situacao = "atrasada"
+      rotulo = (
+          "Atrasada há 1 dia" if restantes == -1
+          else f"Atrasada há {-restantes} dias"
+      )
+    elif restantes == 0:
+      situacao = "hoje"
+      rotulo = "Vence hoje"
+    elif restantes == 1:
+      situacao = "proxima"
+      rotulo = "Vence amanhã"
+    else:
+      situacao = "proxima"
+      rotulo = f"Vence em {restantes} dias"
+    item = dict(p)
+    item.update({
+        "proxima_data": data_txt,
+        "data_formatada": prazo_formatado(data_txt),
+        "dias_restantes": restantes,
+        "situacao": situacao,
+        "rotulo": rotulo,
+    })
+    resultado.append(item)
+  resultado.sort(key=lambda i: (i["dias_restantes"], normalizar_texto(
+      i.get("equipamento"))))
+  return resultado
+
+
 def precisa_trocar_senha(senha_digitada, flag_trocar_senha=0):
   return bool(flag_trocar_senha) or str(senha_digitada or "") == SENHA_PADRAO
 
